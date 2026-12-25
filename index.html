@@ -959,6 +959,28 @@ function timeAgo(iso){
 function formatChangeDate(dateStr){
   return new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
 }
+// The band's "new in the app" note. For a new one, change the id and the lines;
+// each phone shows it until someone taps × on it.
+const WHATS_NEW={id:'2026-11-25',items:[
+  'Works with no signal: the app and charts still open',
+  'Perform mode: run a set list full screen',
+  'Charts: pinch to zoom, swipe to the next one',
+  'Mileage uses the IRS rate for the trip date',
+  'Calendar sync now reaches the end of next year'
+]};
+function WhatsNewBanner(){
+  const [seen,setSeen]=useState(()=>{try{return localStorage.getItem('pmtf_whats_new_seen');}catch{return null;}});
+  if(seen===WHATS_NEW.id)return null;
+  const dismiss=()=>{try{localStorage.setItem('pmtf_whats_new_seen',WHATS_NEW.id);}catch{}setSeen(WHATS_NEW.id);};
+  return e('div',{style:{marginBottom:'0.6rem',background:'#EFF6FF',border:'1px solid #93C5FD',borderRadius:10,padding:'9px 11px',color:'#1E3A8A',fontSize:12}},
+    e('div',{style:{display:'flex',alignItems:'center',gap:9}},
+      e('span',{style:{flex:1,fontWeight:600,fontSize:12.5}},'New in the app'),
+      e('button',{onClick:dismiss,title:'Dismiss',style:{border:'none',background:'none',fontSize:14,color:'#2563EB',padding:'0 2px'}},'×')
+    ),
+    e('ul',{style:{margin:'4px 0 0',paddingLeft:18,lineHeight:1.6}},WHATS_NEW.items.map(t=>e('li',{key:t},t)))
+  );
+}
+
 function WhatsChangedBanner({summary,expanded,onToggle,onDismiss,onOpenGig}){
   if(!summary)return null;
   const{added,timeChanged,notesChanged}=summary;
@@ -5561,6 +5583,7 @@ function App(){
       )
     ),
     e('div',{style:{padding:'0 1rem'}},
+      e(WhatsNewBanner),
       e(WhatsChangedBanner,{
         summary:changeSummary,expanded:changeExpanded,
         onToggle:()=>setChangeExpanded(x=>!x),onDismiss:dismissChangeSummary,onOpenGig:openGigPopup
