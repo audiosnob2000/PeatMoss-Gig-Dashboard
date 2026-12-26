@@ -107,9 +107,11 @@ Built to the plan above. Choices made along the way:
   refusal; cleans up after itself), `npm run e2e` (39 in a browser).
 
 ### Other app items to come back to (not billing)
-- [ ] **Setup importer (owner wants this as a possibility, not decided).** When a band signs up, let them bring in their
-      existing shows, charts and set lists instead of typing everything again, to make joining easier. Where to import from
-      (spreadsheet, calendar, files, another app) is not decided. Not started.
+- [ ] **Setup importer (owner wants this).** When a band signs up, let them bring in their existing shows, charts and set lists instead
+      of typing everything again, so joining is easy. Still to decide: what to import from (a spreadsheet, a Google Calendar, a folder of
+      charts, another app), and whether it is part of the sign-up flow or a button in Settings. Related pieces that already exist: the Google
+      Calendar sync (shows), the chart file uploader (photos and PDFs go to file storage), and the cutover migration (which copies the
+      founding band's data and could share code with an importer). Not started; needs a mock-up before building.
 - [ ] **Calendar sync: remove or update the app's saved copy when Google Calendar deletes or moves a gig ("ghost gigs"), and save every calendar gig so reminders cover them
       (Fable bugs 2 and 3). Owner said: leave it on the list.** Today a gig that was ever edited in the app keeps its own saved copy, so deleting or re-timing it in Google
       Calendar leaves the old copy on phones and reminders still go out. Deleting in the app also deletes from the calendar, but only when the app is signed in to Google
