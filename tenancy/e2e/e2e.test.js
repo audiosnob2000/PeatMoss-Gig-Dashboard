@@ -1064,7 +1064,7 @@ test('settings: the sections are grouped under The Band, Tools and You, with Abo
   assert.deepEqual(groups, [
     { label: 'The Band', rows: ['Members & invites', 'Stage plot', 'Share schedule', 'Band stats', 'Calendar connection', 'Recently deleted'] },
     { label: 'Tools', rows: ['Metronome', 'Stage meter'] },
-    { label: 'You', rows: ['Reminders', 'Home address', 'Mileage', 'Charts for offline', 'Appearance', 'Account'] },
+    { label: 'You', rows: ['Reminders', 'Maps app', 'Home address', 'Mileage', 'Charts for offline', 'Appearance', 'Account'] },
     { label: '', rows: ['About'] },
   ]);
   await shot(olive, '12_settings_grouped');
@@ -1303,5 +1303,54 @@ test('the calendar id is the owner\'s alone: it is checked with Google first, sh
   olive.google.offline = false;
   await status.getByRole('button', { name: 'Save anyway' }).click();                                // an existing calendar, so the switch warning still applies
   assert.equal(await poll(async () => (await cal()) === 'third@group.calendar.google.com'), true);
+  noProblems();
+});
+
+// Default maps app (ported from the live app). Navigate here still asks "Track miles?" first.
+async function fakeMaps(p) {
+  p.mapsOpened = [];
+  await p.ctx.route(/^https:\/\/(maps\.apple\.com|www\.google\.com\/maps)/, r => { p.mapsOpened.push(r.request().url()); return r.fulfill({ contentType: 'text/html', body: 'maps' }); });
+}
+async function tonight() {
+  const both = await twoPeople();
+  await fakeMaps(both.mia);
+  await db.doc(`bands/${both.id}/gigs/today1`).set({ venue: 'Tonight Venue', date: inDays(0), time: '7:30 PM', type: 'gig', status: 'confirmed', location: '1 Main St' });
+  await both.mia.page.getByText('TONIGHT', { exact: true }).waitFor();
+  return both;
+}
+
+test('Maps default: ticking "Always use the one I pick" is remembered, and afterwards Skip goes straight to that app', async () => {
+  const { mia } = await tonight();
+  await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByRole('button', { name: 'Skip' }).click();
+  await mia.page.getByRole('checkbox', { name: 'Always use the one I pick' }).check();
+  await mia.page.getByRole('link', { name: /Google Maps/ }).click();
+  assert.equal(await poll(async () => mia.mapsOpened.length === 1), true);
+  await mia.page.reload();
+  await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
+  await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByRole('link', { name: 'Skip' }).click();
+  assert.equal(await poll(async () => mia.mapsOpened.length === 2), true);
+  assert.match(mia.mapsOpened[1], /google\.com\/maps\/dir.*destination=Tonight%20Venue%201%20Main%20St/);
+  assert.equal(await mia.page.getByText('Get directions').count(), 0);
+  noProblems();
+});
+
+test('Maps default: "Yes, track" starts tracking and opens the default app on the same tap, with no box', async () => {
+  const { mia } = await tonight();
+  await mia.ctx.grantPermissions(['geolocation']);
+  await mia.ctx.setGeolocation({ latitude: 40.9465, longitude: -73.0693 });
+  await mia.page.getByText('Calendar ›').click();                     // Gig Day has no gear: go to the calendar first
+  await mia.page.getByText('⚙️').first().click();
+  await mia.page.getByText('Maps app', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Apple Maps', exact: true }).click();
+  await mia.page.reload();
+  await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
+  await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByRole('link', { name: 'Yes, track' }).click();
+  await mia.page.getByText('Tracking miles').waitFor();
+  assert.equal(await poll(async () => mia.mapsOpened.length === 1), true);
+  assert.match(mia.mapsOpened[0], /maps\.apple\.com\/\?daddr=Tonight%20Venue/);
+  assert.equal(await mia.page.getByText('Get directions').count(), 0);
   noProblems();
 });

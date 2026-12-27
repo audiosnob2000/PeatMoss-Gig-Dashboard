@@ -32,6 +32,7 @@ input,select{font-family:inherit;font-size:14px;padding:8px 10px;border:1px soli
 input:focus,select:focus{border-color:var(--t-mid,#1D9E75);box-shadow:0 0 0 3px rgba(29,158,117,0.15);box-shadow:0 0 0 3px color-mix(in srgb,var(--t-mid,#1D9E75) 15%,transparent)}
 button{font-family:inherit;cursor:pointer;border-radius:8px;font-size:13px;padding:7px 14px;border:1px solid #d1d5db;background:#fff;color:#374151}
 button:hover{background:#f3f4f6}
+a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:border-box;text-align:center;text-decoration:none;font-family:inherit;line-height:normal;cursor:pointer;border-radius:8px;font-size:13px;padding:7px 14px;border:1px solid #d1d5db;background:#fff;color:#374151}
 .badge{font-size:11px;font-weight:500;padding:2px 10px;border-radius:99px;white-space:nowrap;display:inline-block}
 @media print{
   /* body itself keeps its normal light-gray background even though its
@@ -308,12 +309,31 @@ const yr=today.getFullYear();
 // https: Apple Maps resolves maps.apple.com as a first-party universal
 // link; Google Maps' own https link opens its app if installed, the mobile
 // site otherwise — neither depends on a custom URL scheme.
-function MapsChooserSheet({label,dest,onClose}){
+const MAPS_NAMES={apple:'Apple Maps',google:'Google Maps'};
+const mapsUrl=(app,dest)=>{
   const q=encodeURIComponent(dest);
-  const appleUrl='https://maps.apple.com/?daddr='+q+'&dirflg=d';
-  const googleUrl='https://www.google.com/maps/dir/?api=1&destination='+q;
+  return app==='apple'?'https://maps.apple.com/?daddr='+q+'&dirflg=d':'https://www.google.com/maps/dir/?api=1&destination='+q;
+};
+const gigMapsDest=g=>(g.venue||'')+(g.location?' '+g.location:'');
+// A button that, once someone has chosen a default maps app, becomes a real
+// link straight to it (a link, for the reason above: iOS only trusts a real
+// tap on a real link to open another app). With no default it asks as before.
+function MapsButton({app,dest,onAsk,onOpen,style,children,...rest}){
+  if(!app)return e('button',{...rest,onClick:onAsk,style},children);
+  return e('a',{...rest,className:'mapbtn',href:mapsUrl(app,dest),target:'_blank',rel:'noopener',onClick:onOpen,style},children);
+}
+
+// `preferred` is set only when a default exists but a tap is still needed (the
+// phone couldn't give a location): show that app alone.
+function MapsChooserSheet({label,dest,onClose,preferred,onPrefer}){
+  const [always,setAlways]=useState(false);
   const rowStyle={display:'flex',alignItems:'center',gap:10,padding:'11px 12px',borderRadius:10,
     border:'1px solid #e5e7eb',textDecoration:'none',color:'inherit'};
+  const icon=app=>app==='apple'
+    ?e('span',{style:{width:30,height:30,borderRadius:8,background:'#F1F1F1',display:'flex',alignItems:'center',justifyContent:'center',fontSize:15,flexShrink:0}},'🍎')
+    :e('span',{style:{width:30,height:30,borderRadius:8,background:'#E8F0FE',display:'flex',alignItems:'center',justifyContent:'center',fontSize:14,fontWeight:700,color:'#4285F4',flexShrink:0}},'G');
+  const open=app=>{if(!preferred&&always&&onPrefer)onPrefer(app);onClose();};
+  const other=preferred==='apple'?'google':'apple';
   return e('div',{className:'overlay',onClick:onClose},
     e('div',{className:'modal',onClick:ev=>ev.stopPropagation(),style:{maxWidth:340}},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:2}},
@@ -322,23 +342,22 @@ function MapsChooserSheet({label,dest,onClose}){
       ),
       e('div',{style:{fontSize:12.5,color:'#6b7280',marginBottom:14,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},label),
       e('div',{style:{display:'flex',flexDirection:'column',gap:8}},
-        e('a',{href:appleUrl,target:'_blank',rel:'noopener',onClick:onClose,style:rowStyle},
-          e('span',{style:{width:30,height:30,borderRadius:8,background:'#F1F1F1',display:'flex',alignItems:'center',justifyContent:'center',fontSize:15,flexShrink:0}},'🍎'),
-          e('div',{style:{flex:1,minWidth:0}},
-            e('div',{style:{fontSize:13.5,fontWeight:600}},'Apple Maps'),
-            e('div',{style:{fontSize:11,color:'#9ca3af',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},dest)
-          ),
-          e('span',{style:{color:'#9ca3af',fontSize:15}},'›')
-        ),
-        e('a',{href:googleUrl,target:'_blank',rel:'noopener',onClick:onClose,style:rowStyle},
-          e('span',{style:{width:30,height:30,borderRadius:8,background:'#E8F0FE',display:'flex',alignItems:'center',justifyContent:'center',fontSize:14,fontWeight:700,color:'#4285F4',flexShrink:0}},'G'),
-          e('div',{style:{flex:1,minWidth:0}},
-            e('div',{style:{fontSize:13.5,fontWeight:600}},'Google Maps'),
-            e('div',{style:{fontSize:11,color:'#9ca3af',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},dest)
-          ),
-          e('span',{style:{color:'#9ca3af',fontSize:15}},'›')
-        )
-      )
+        (preferred?[preferred]:['apple','google']).map(app=>
+          e('a',{key:app,href:mapsUrl(app,dest),target:'_blank',rel:'noopener',onClick:()=>open(app),style:rowStyle},
+            icon(app),
+            e('div',{style:{flex:1,minWidth:0}},
+              e('div',{style:{fontSize:13.5,fontWeight:600}},MAPS_NAMES[app]),
+              e('div',{style:{fontSize:11,color:'#9ca3af',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},dest)
+            ),
+            e('span',{style:{color:'#9ca3af',fontSize:15}},'›')
+          ))
+      ),
+      preferred
+        ?e('div',{style:{textAlign:'center',marginTop:12}},
+            e('a',{href:mapsUrl(other,dest),target:'_blank',rel:'noopener',onClick:onClose,style:{fontSize:12.5,color:'#6b7280'}},'Use '+MAPS_NAMES[other]+' this time'))
+        :e('label',{style:{display:'flex',gap:9,alignItems:'center',fontSize:13,marginTop:12,marginBottom:0,color:'#111827',cursor:'pointer'}},
+            e('input',{type:'checkbox',checked:always,onChange:ev=>setAlways(ev.target.checked),style:{width:17,height:17,margin:0,padding:0,flexShrink:0}}),
+            'Always use the one I pick')
     )
   );
 }
@@ -975,7 +994,7 @@ function GigWeatherRow({gig,compact}){
 }
 
 const SWIPE_DELETE_WIDTH=72;
-function SwipeableGigRow({g,bg,border,tc,onOpen,onDelete,onMap,pastUnpaid}){
+function SwipeableGigRow({g,bg,border,tc,onOpen,onDelete,onMap,mapsApp,pastUnpaid}){
   const [tx,setTx]=useState(0);
   const dragRef=useRef({startX:0,startTx:0,dragging:false,moved:false});
   const onPointerDown=ev=>{
@@ -1033,7 +1052,8 @@ function SwipeableGigRow({g,bg,border,tc,onOpen,onDelete,onMap,pastUnpaid}){
             // which (per the Pointer Events spec) retargets the eventual
             // click to the row itself once capture is set, so stopping only
             // the click comes too late to matter.
-            g.location&&e('button',{onPointerDown:ev=>ev.stopPropagation(),onClick:ev=>{ev.stopPropagation();onMap();},
+            g.location&&e(MapsButton,{app:mapsApp,dest:gigMapsDest(g),onPointerDown:ev=>ev.stopPropagation(),
+              onAsk:ev=>{ev.stopPropagation();onMap();},onOpen:ev=>ev.stopPropagation(),
               style:{fontSize:11,padding:'2px 8px',borderRadius:99,background:'#E0EFFE',color:'#1D4ED8',fontWeight:500,border:'none',cursor:'pointer',display:'inline-flex',alignItems:'center',gap:3}},'📍 Map')
           )
         ),
@@ -3218,6 +3238,13 @@ function SettingsPage({offlineCharts,gigs,setGigs,settings,setSettings,onClose,t
             }})
           })
         ),
+        e(Section,{icon:'🗺️',iconBg:'#E1F5EE',title:'Maps app',summary:MAPS_NAMES[settings.mapsApp]||'Ask every time',isOpen:openSections.has('maps'),onToggle:()=>toggleSection('maps')},
+          [['','Ask every time'],['apple','Apple Maps'],['google','Google Maps']].map(([value,label],i)=>{
+            const on=(settings.mapsApp||'')===value;
+            return e('button',{key:label,'aria-pressed':on,onClick:()=>setSettings(s=>({...s,mapsApp:value})),
+              style:{display:'flex',width:'100%',justifyContent:'space-between',alignItems:'center',border:'none',borderBottom:i<2?'1px solid #e5e7eb':'none',borderRadius:0,padding:'12px 14px',fontSize:14,color:'#111827',textAlign:'left'}},
+              label,on&&e('span',{style:{color:theme.mid,fontWeight:700}},'✓'));
+          })),
         e(Section,{icon:'🏠',iconBg:'#E0EFFE',title:'Home address',summary:homeSummary,isOpen:openSections.has('home'),onToggle:()=>toggleSection('home')},
           e(HomeAddressInput,{settings,setSettings,theme})
         ),
@@ -3605,7 +3632,7 @@ function GigDayCard({icon,title,action,onAction,theme,children}){
 // had nothing on screen to show it until you left Gig Day and landed back
 // on a view that actually rendered these. Pulled out once so both views
 // can render the identical modals instead of only one of them being able to.
-function TravelModals({askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp}){
+function TravelModals({mapsApp,startFix,onPreferMaps,askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp}){
   return e(React.Fragment,null,
     // ── "Track miles?" confirmation modal ───────────────────────────────────
     askTrack&&e('div',{onClick:()=>setAskTrack(null),className:'overlay'},
@@ -3615,8 +3642,10 @@ function TravelModals({askTrack,setAskTrack,goHome,openMapsChooser,startTracking
           "We'll use GPS to track your mileage. A banner will appear so you can stop tracking when you arrive."
         ),
         e('div',{style:{display:'flex',gap:8}},
-          e('button',{
-            onClick:()=>{
+          e(MapsButton,{
+            app:mapsApp,dest:askTrack.homeAddress||gigMapsDest(askTrack),
+            onOpen:()=>setAskTrack(null),
+            onAsk:()=>{
               const gig=askTrack;
               setAskTrack(null);
               if(gig.homeAddress) setMapsChoice({label:'Home · '+gig.homeAddress,dest:gig.homeAddress});
@@ -3624,15 +3653,25 @@ function TravelModals({askTrack,setAskTrack,goHome,openMapsChooser,startTracking
             },
             style:{flex:1,padding:'9px 0',borderRadius:10,border:'1px solid #d1d5db',cursor:'pointer',fontSize:14}
           },'Skip'),
-          e('button',{
-            onClick:()=>{
+          // Goes straight to maps only once the starting point is already in
+          // hand: opening maps pauses this app, so a start point not recorded
+          // yet would be taken at the far end of the drive.
+          e(MapsButton,{
+            app:startFix?mapsApp:'',dest:askTrack.homeAddress||gigMapsDest(askTrack),
+            disabled:!!mapsApp&&startFix===null,
+            onOpen:()=>{
+              const gig=askTrack;
+              setAskTrack(null);
+              startTracking(gig.homeAddress?{...gig,venue:gig.venue+' to Home'}:gig,null,startFix);
+            },
+            onAsk:()=>{
               const gig=askTrack;
               setAskTrack(null);
               if(gig.homeAddress) goHome(gig,gig.homeAddress);
               else startTracking(gig,()=>openMapsChooser(gig.venue,gig.location));
             },
-            style:{flex:1,padding:'9px 0',borderRadius:10,background:theme.mid,color:'#fff',border:'none',fontWeight:500,cursor:'pointer',fontSize:14}
-          },'Yes, track')
+            style:{flex:1,padding:'9px 0',borderRadius:10,background:theme.mid,color:'#fff',border:'none',fontWeight:500,cursor:'pointer',fontSize:14,opacity:mapsApp&&startFix===null?0.6:1}
+          },mapsApp&&startFix===null?'Finding you…':'Yes, track')
         )
       )
     ),
@@ -3656,7 +3695,7 @@ function TravelModals({askTrack,setAskTrack,goHome,openMapsChooser,startTracking
       )
     ),
     // ── "Which maps app?" sheet ─────────────────────────────────────────────
-    mapsChoice&&e(MapsChooserSheet,{label:mapsChoice.label,dest:mapsChoice.dest,onClose:()=>setMapsChoice(null)}),
+    mapsChoice&&e(MapsChooserSheet,{label:mapsChoice.label,dest:mapsChoice.dest,onClose:()=>setMapsChoice(null),preferred:mapsApp,onPrefer:onPreferMaps}),
     // ── Persistent tracking banner ───────────────────────────────────────────
     trackingMiles&&e('div',{style:{
       position:'fixed',bottom:20,left:'50%',transform:'translateX(-50%)',
@@ -4776,6 +4815,22 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     label:venue+(location?' · '+location:''),
     dest:(venue||'')+(location?' '+location:'')
   });
+  // With a default maps app, "Yes, track" opens it on the same tap, so the
+  // starting point is found while the question is still on screen (the phone
+  // asks to use location then, if it hasn't before). null: still looking;
+  // false: couldn't get it.
+  const [startFix,setStartFix]=useState(null);
+  useEffect(()=>{
+    setStartFix(null);
+    if(!askTrack||!settings.mapsApp)return;
+    if(!navigator.geolocation){setStartFix(false);return;}
+    let live=true;
+    navigator.geolocation.getCurrentPosition(
+      pos=>{if(live)setStartFix({lat:pos.coords.latitude,lon:pos.coords.longitude});},
+      ()=>{if(live)setStartFix(false);},
+      {enableHighAccuracy:true,timeout:10000,maximumAge:10000});
+    return()=>{live=false;};
+  },[askTrack,settings.mapsApp]);
   const [askHomeAddress,setAskHomeAddress]=useState(null);
   const [homeAddressDraft,setHomeAddressDraft]=useState('');
   const [gpsStandaloneHelp,setGpsStandaloneHelp]=useState(false);
@@ -5642,7 +5697,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // until the permission prompt has actually been answered before
   // navigating away — opening Maps in parallel with the prompt risks the
   // app backgrounding while the OS dialog is still up.
-  const startTracking=(gig,onSettled)=>{
+  const startTracking=(gig,onSettled,knownStart)=>{
     const settle=()=>{ if(onSettled) onSettled(); };
     if(!navigator.geolocation){
       alert('GPS not available on this device.');
@@ -5661,6 +5716,36 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     setTrackingMiles(initialState);
     trackingRef.current=initialState;
 
+    const watchFromHere=()=>{
+      const wid=navigator.geolocation.watchPosition(
+        newPos=>{
+          const prev=trackingRef.current;
+          if(!prev||!prev.lastPos)return;
+          const R=3958.8;
+          const dLat=(newPos.coords.latitude-prev.lastPos.lat)*Math.PI/180;
+          const dLon=(newPos.coords.longitude-prev.lastPos.lon)*Math.PI/180;
+          const a=Math.sin(dLat/2)**2+Math.cos(prev.lastPos.lat*Math.PI/180)*Math.cos(newPos.coords.latitude*Math.PI/180)*Math.sin(dLon/2)**2;
+          const dist=R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+          const updated={...prev,miles:prev.miles+dist,lastPos:{lat:newPos.coords.latitude,lon:newPos.coords.longitude}};
+          trackingRef.current=updated;
+          setTrackingMiles({...updated}); // spread to force re-render
+        },
+        err=>console.warn('GPS watch error:',err),
+        {enableHighAccuracy:true,maximumAge:0,timeout:10000}
+      );
+      watchIdRef.current=wid;
+    };
+
+    // Already know where this drive starts (found while "Track miles?" was up).
+    if(knownStart){
+      const withPos={...initialState,lastPos:{lat:knownStart.lat,lon:knownStart.lon}};
+      setTrackingMiles(withPos);
+      trackingRef.current=withPos;
+      watchFromHere();
+      settle();
+      return;
+    }
+
     // Get initial position, then start watch
     navigator.geolocation.getCurrentPosition(
       pos=>{
@@ -5669,23 +5754,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         setTrackingMiles(withPos);
         trackingRef.current=withPos;
 
-        const wid=navigator.geolocation.watchPosition(
-          newPos=>{
-            const prev=trackingRef.current;
-            if(!prev||!prev.lastPos)return;
-            const R=3958.8;
-            const dLat=(newPos.coords.latitude-prev.lastPos.lat)*Math.PI/180;
-            const dLon=(newPos.coords.longitude-prev.lastPos.lon)*Math.PI/180;
-            const a=Math.sin(dLat/2)**2+Math.cos(prev.lastPos.lat*Math.PI/180)*Math.cos(newPos.coords.latitude*Math.PI/180)*Math.sin(dLon/2)**2;
-            const dist=R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
-            const updated={...prev,miles:prev.miles+dist,lastPos:{lat:newPos.coords.latitude,lon:newPos.coords.longitude}};
-            trackingRef.current=updated;
-            setTrackingMiles({...updated}); // spread to force re-render
-          },
-          err=>console.warn('GPS watch error:',err),
-          {enableHighAccuracy:true,maximumAge:0,timeout:10000}
-        );
-        watchIdRef.current=wid;
+        watchFromHere();
         settle();
       },
       err=>{
@@ -6199,7 +6268,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
 
   if(showSettings)return e(SettingsPage,{offlineCharts,gigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword,canManage,trashProps:{theme,canManage,bandMembers,onRestoreGig:restoreGig,googleConnected:!!googleAccessToken},bandPanelProps:{theme,band,myRole,myUid:authUser&&authUser.uid,bandMembers,invites:bandInvites,onCall:callBandAlert,onRename:renameBand,onSetCalendarId:setBandCalendarId,onSwitch:onSwitchBand,onLeaving:onLeavingBand,onLeft:onLeftBand}});
 
-  const travelModalsProps={askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
+  const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
   if(gigDayOpen&&todaysGigs.length>0)return e(GigDayScreen,{
     offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid:toggleUnpaidGig,mileageLog,
@@ -6351,7 +6420,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
               border:idx<filteredUpcoming.length-1?'1px solid #e5e7eb':'none',
               onOpen:()=>openGigPopup(g),
               onDelete:deleteGig,
-              onMap:()=>openMapsChooser(g.venue,g.location),
+              onMap:()=>openMapsChooser(g.venue,g.location),mapsApp:settings.mapsApp,
               pastUnpaid:g.date<todayStr&&unpaidGigIds.includes(g.id)
             });
           })
