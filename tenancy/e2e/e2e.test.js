@@ -452,11 +452,15 @@ test('someone in no bands who still has a subscription is offered one-tap cancel
   noProblems();
 });
 
-test('Gig Day: Navigate asks "Track miles?" first, like the calendar, and Skip goes on to the maps chooser', async () => {
+test('Gig Day: Navigate goes straight to maps; "Track miles" asks first, and Skip goes on to the maps chooser', async () => {
   const { mia, id } = await twoPeople();
   await db.doc(`bands/${id}/gigs/today1`).set({ venue: 'Tonight Venue', date: inDays(0), time: '7:30 PM', type: 'gig', status: 'confirmed', location: '1 Main St, Port Jefferson, NY' });
   await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
   await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByText('Google Maps').waitFor();
+  assert.equal(await mia.page.getByText('Track miles for this trip?').count(), 0, 'Navigate does not ask about miles');
+  await mia.page.getByRole('button', { name: '×' }).click();
+  await mia.page.getByRole('button', { name: 'Track miles' }).click();
   await mia.page.getByText('Track miles for this trip?').waitFor();
   assert.equal(await mia.page.getByText('Google Maps').count(), 0, 'the maps chooser waits until they have answered');
   await shot(mia, '21_gigday_track_question');
@@ -467,13 +471,13 @@ test('Gig Day: Navigate asks "Track miles?" first, like the calendar, and Skip g
   noProblems();
 });
 
-test('Gig Day: Navigate then "Yes, track" starts mileage tracking and then offers the maps chooser', async () => {
+test('Gig Day: "Track miles" then "Yes, track" starts mileage tracking and then offers the maps chooser', async () => {
   const { mia, id } = await twoPeople();
   await mia.ctx.grantPermissions(['geolocation']);
   await mia.ctx.setGeolocation({ latitude: 40.9465, longitude: -73.0693 });
   await db.doc(`bands/${id}/gigs/today1`).set({ venue: 'Tonight Venue', date: inDays(0), time: '7:30 PM', type: 'gig', status: 'confirmed', location: '1 Main St, Port Jefferson, NY' });
   await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
-  await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByRole('button', { name: 'Track miles' }).click();
   await mia.page.getByRole('button', { name: 'Yes, track' }).click();
   await mia.page.getByText('Tracking miles').waitFor();
   await mia.page.getByText('Google Maps').waitFor();
@@ -1306,7 +1310,7 @@ test('the calendar id is the owner\'s alone: it is checked with Google first, sh
   noProblems();
 });
 
-// Default maps app (ported from the live app). Navigate here still asks "Track miles?" first.
+// Default maps app (ported from the live app).
 async function fakeMaps(p) {
   p.mapsOpened = [];
   await p.ctx.route(/^https:\/\/(maps\.apple\.com|www\.google\.com\/maps)/, r => { p.mapsOpened.push(r.request().url()); return r.fulfill({ contentType: 'text/html', body: 'maps' }); });
@@ -1319,18 +1323,19 @@ async function tonight() {
   return both;
 }
 
-test('Maps default: ticking "Always use the one I pick" is remembered, and afterwards Skip goes straight to that app', async () => {
+test('Maps default: ticking "Always use the one I pick" is remembered, and afterwards Navigate and Skip go straight to that app', async () => {
   const { mia } = await tonight();
   await mia.page.getByRole('button', { name: 'Navigate' }).click();
-  await mia.page.getByRole('button', { name: 'Skip' }).click();
   await mia.page.getByRole('checkbox', { name: 'Always use the one I pick' }).check();
   await mia.page.getByRole('link', { name: /Google Maps/ }).click();
   assert.equal(await poll(async () => mia.mapsOpened.length === 1), true);
   await mia.page.reload();
   await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
-  await mia.page.getByRole('button', { name: 'Navigate' }).click();
-  await mia.page.getByRole('link', { name: 'Skip' }).click();
+  await mia.page.getByRole('link', { name: 'Navigate' }).click();
   assert.equal(await poll(async () => mia.mapsOpened.length === 2), true);
+  await mia.page.getByRole('button', { name: 'Track miles' }).click();
+  await mia.page.getByRole('link', { name: 'Skip' }).click();
+  assert.equal(await poll(async () => mia.mapsOpened.length === 3), true);
   assert.match(mia.mapsOpened[1], /google\.com\/maps\/dir.*destination=Tonight%20Venue%201%20Main%20St/);
   assert.equal(await mia.page.getByText('Get directions').count(), 0);
   noProblems();
@@ -1346,7 +1351,7 @@ test('Maps default: "Yes, track" starts tracking and opens the default app on th
   await mia.page.getByRole('button', { name: 'Apple Maps', exact: true }).click();
   await mia.page.reload();
   await mia.page.getByText('TONIGHT', { exact: true }).waitFor();
-  await mia.page.getByRole('button', { name: 'Navigate' }).click();
+  await mia.page.getByRole('button', { name: 'Track miles' }).click();
   await mia.page.getByRole('link', { name: 'Yes, track' }).click();
   await mia.page.getByText('Tracking miles').waitFor();
   assert.equal(await poll(async () => mia.mapsOpened.length === 1), true);

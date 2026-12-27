@@ -245,10 +245,8 @@ Built to the plan above. Choices made along the way:
       2 times in 3 in the test). A simple guard did not fix it; the real fix is in how the app starts up and saves. Decide
       whether it is worth fixing, and check whether the new multi-band app behaves the same way.
 
-- [ ] **Gig Day: the two buttons next to each other now do the same thing.** "Navigate" was changed to ask "Track miles for
-      this trip?" first (like the calendar), so the "Track miles" button beside it is a duplicate (it already opened that
-      question, and Skip went to the maps chooser). Decide: (1) remove "Track miles", or (2) make it start tracking only,
-      with no maps (for someone already driving or not needing directions). Recommended: option 2.
+- [x] *Done:* **Gig Day's two direction buttons.** The owner chose to have "Navigate" go straight to maps (as in the live app),
+      so it no longer asks about miles; "Track miles" is the button that asks. They do different things again.
 - [x] **The flaky browser test** ("restoring a show while signed in to Google ...") failed in a few runs. The test checked
       for the Google call and the database writes the instant the row left the screen, before they had happened. It now waits
       for them. Fixed; look again only if it fails again.
