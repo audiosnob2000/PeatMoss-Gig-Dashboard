@@ -340,7 +340,7 @@ function MapsButton({app,dest,onAsk,onOpen,style,children,...rest}){
 }
 
 // `preferred` is set only when a default exists but a tap is still needed (the
-// phone had to be asked for location first): show that app alone.
+// phone couldn't give a location): show that app alone.
 function MapsChooserSheet({label,dest,onClose,preferred,onPrefer}){
   const [always,setAlways]=useState(false);
   const rowStyle={display:'flex',alignItems:'center',gap:10,padding:'11px 12px',borderRadius:10,
@@ -3544,6 +3544,7 @@ function TravelModals({mapsApp,startFix,onPreferMaps,askTrack,setAskTrack,goHome
           // yet would be taken at the far end of the drive.
           e(MapsButton,{
             app:startFix?mapsApp:'',dest:askTrack.homeAddress||gigMapsDest(askTrack),
+            disabled:!!mapsApp&&startFix===null,
             onOpen:()=>{
               const gig=askTrack;
               setAskTrack(null);
@@ -3555,8 +3556,8 @@ function TravelModals({mapsApp,startFix,onPreferMaps,askTrack,setAskTrack,goHome
               if(gig.homeAddress) goHome(gig,gig.homeAddress);
               else startTracking(gig,()=>openMapsChooser(gig.venue,gig.location));
             },
-            style:{flex:1,padding:'9px 0',borderRadius:10,background:theme.mid,color:'#fff',border:'none',fontWeight:500,cursor:'pointer',fontSize:14}
-          },'Yes, track')
+            style:{flex:1,padding:'9px 0',borderRadius:10,background:theme.mid,color:'#fff',border:'none',fontWeight:500,cursor:'pointer',fontSize:14,opacity:mapsApp&&startFix===null?0.6:1}
+          },mapsApp&&startFix===null?'Finding you…':'Yes, track')
         )
       )
     ),
@@ -4050,22 +4051,19 @@ function App(){
     dest:(venue||'')+(location?' '+location:'')
   });
   // With a default maps app, "Yes, track" opens it on the same tap, so the
-  // starting point has to be found while the question is still on screen.
-  // Only when location has already been allowed: no surprise permission prompt.
+  // starting point is found while the question is still on screen (the phone
+  // asks to use location then, if it hasn't before). null: still looking;
+  // false: couldn't get it.
   const [startFix,setStartFix]=useState(null);
   useEffect(()=>{
     setStartFix(null);
-    if(!askTrack||!settings.mapsApp||!navigator.geolocation)return;
+    if(!askTrack||!settings.mapsApp)return;
+    if(!navigator.geolocation){setStartFix(false);return;}
     let live=true;
-    const find=()=>navigator.geolocation.getCurrentPosition(
+    navigator.geolocation.getCurrentPosition(
       pos=>{if(live)setStartFix({lat:pos.coords.latitude,lon:pos.coords.longitude});},
-      ()=>{},{enableHighAccuracy:true,timeout:15000,maximumAge:0});
-    let used=false;
-    try{used=localStorage.getItem('pmtf_gps_ok')==='1';}catch{}
-    if(used)find();
-    else if(navigator.permissions&&navigator.permissions.query){
-      navigator.permissions.query({name:'geolocation'}).then(p=>{if(live&&p.state==='granted')find();}).catch(()=>{});
-    }
+      ()=>{if(live)setStartFix(false);},
+      {enableHighAccuracy:true,timeout:10000,maximumAge:10000});
     return()=>{live=false;};
   },[askTrack,settings.mapsApp]);
   const [askHomeAddress,setAskHomeAddress]=useState(null);
@@ -5090,13 +5088,11 @@ function App(){
         setTrackingMiles(withPos);
         trackingRef.current=withPos;
 
-        try{localStorage.setItem('pmtf_gps_ok','1');}catch{}
         watchFromHere();
         settle();
       },
       err=>{
         console.warn('Initial GPS fix failed:',err);
-        if(err.code===1){try{localStorage.removeItem('pmtf_gps_ok');}catch{}}
         const isIOSStandalone=window.navigator.standalone===true;
         setTrackingMiles(null);
         trackingRef.current=null;
