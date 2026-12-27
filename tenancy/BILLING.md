@@ -107,6 +107,13 @@ Built to the plan above. Choices made along the way:
   refusal; cleans up after itself), `npm run e2e` (39 in a browser).
 
 ### Other app items to come back to (not billing)
+- [ ] **Keep storage costs under control (owner added this).**
+      1. **Limit storage per band, say 2 GB** (guards costs better than a member cap). Not built. Storage rules cannot add up file sizes, so it needs a server
+         function that keeps a running total per band as files are added and removed, plus a rule and an in-app message that refuse uploads over the limit.
+         It would not cover private library charts (decide whether those count) and does not limit download costs.
+      2. **Shrink chart photos on upload: already done** (longest side 1280 px, JPEG). Exceptions kept at full size: PDFs, and a photo format the phone's browser
+         cannot read (some HEIC).
+      3. **Set a budget alert** on the Firebase / Google Cloud billing account (owner does this in the console). An alert only emails a warning; it does not stop spending.
 - [ ] **Setup importer (owner wants this).** When a band signs up, let them bring in their existing shows, charts and set lists instead
       of typing everything again, so joining is easy. Still to decide: what to import from (a spreadsheet, a Google Calendar, a folder of
       charts, another app), and whether it is part of the sign-up flow or a button in Settings. Related pieces that already exist: the Google
