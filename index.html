@@ -78,6 +78,7 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
 .set-card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden}
 .set-card>.set-row+.set-row{border-top:1px solid #eef0f0}
 .modal{background:#fff;border-radius:16px;padding:1.5rem;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,0.2)}
+.overlay>.modal{max-height:100%;overflow-y:auto;overscroll-behavior:contain}
 label{font-size:12px;font-weight:500;color:#6b7280;display:block;margin-bottom:4px;margin-top:12px}
 @media(max-width:480px){
 .cal-cell{min-height:48px!important;padding:3px 2px!important}
@@ -2372,6 +2373,8 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
   const [half,setHalf]=useState(()=>opened.start!==null&&opened.start<720?'AM':'PM');
   const halfTapped=useRef(false);
   const [checked,setChecked]=useState(false); // only complain once typing has stopped
+  const [tried,setTried]=useState(false); // Add/Save pressed with something missing
+  const missing={date:!form.date&&'Pick a date.',venue:!String(form.venue||'').trim()&&'Add a venue name.'};
   const [length,setLength]=useState(()=>opened.start!==null?opened.length:(usual?usual.length:240));
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const isNew=!gig?.id;
@@ -2427,7 +2430,10 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         'This gig comes from the band\'s shared Google Calendar. Date, venue, location and set time can only be changed with Google Calendar connected (Settings → Calendar). Notes, type, status and the PA switch save either way.'
       ),
       [['date','Date','date'],['venue','Venue name','text'],['location','Location','text']].map(([k,lbl,tp])=>
-        e('div',{key:k},e('label',null,lbl),e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value)}))
+        e('div',{key:k},e('label',null,lbl),
+          e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value),'data-field':k,'aria-label':lbl,
+            'aria-invalid':!!(tried&&missing[k]),style:tried&&missing[k]?{borderColor:'#dc2626'}:undefined}),
+          tried&&missing[k]&&e('div',{role:'alert',className:'field-note',style:{fontSize:12,color:'#dc2626',marginTop:4}},missing[k]))
       ),
       e('div',{key:'time'},
         e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}},
@@ -2473,9 +2479,15 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
       e('div',{style:{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'1.25rem'}},
         !isNew&&e('button',{onClick:()=>onDelete(gig.id),style:{marginRight:'auto',color:'#b91c1c',borderColor:'#fca5a5'}},'Delete'),
         e('button',{onClick:onClose},'Cancel'),
-        e('button',{onClick:()=>{
-          if(!form.date||!form.venue) return;
-          if(invalid){setChecked(true);return;}
+        e('button',{onClick:ev=>{
+          const first=missing.date?'date':missing.venue?'venue':null;
+          if(first||invalid){
+            setTried(true);setChecked(true);
+            // The box may be above the part of the form on screen.
+            const box=ev.target.closest('.modal').querySelector(first?'[data-field='+first+']':'[aria-label="Start time"]');
+            box.scrollIntoView({block:'center'});
+            return;
+          }
           if(isNew&&start!==null){try{localStorage.setItem(USUAL_TIME_KEY,JSON.stringify({start,length}));}catch(err){}}
           onSave({...form,id:gig?.id||Date.now()});
         },
@@ -4825,7 +4837,9 @@ function App(){
     }
   };
   const closeModal=()=>setModal(null);
-  const openAdd=(prefillDate)=>setModal({mode:'add',prefillDate});
+  // The header button hands over its tap event, which is not a date: left in, the
+  // date box looks empty but isn't, and saving such a gig fails part-way.
+  const openAdd=(prefillDate)=>setModal({mode:'add',prefillDate:typeof prefillDate==='string'?prefillDate:''});
   const openEdit=g=>setModal({mode:'edit',gig:g});
   // ── Google Sign-In (OAuth) for writing gigs to the shared calendar ──────
   // Uses a full-page redirect rather than a popup: popups can't hand control
