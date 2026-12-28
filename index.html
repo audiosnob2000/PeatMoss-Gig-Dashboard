@@ -78,18 +78,6 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
 .set-card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden}
 .set-card>.set-row+.set-row{border-top:1px solid #eef0f0}
 .modal{background:#fff;border-radius:16px;padding:1.5rem;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,0.2)}
-button.time-field{width:100%;text-align:left;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;background:#fff;min-height:36px}
-.wheel-shade{position:fixed;inset:0;background:rgba(0,0,0,0.35);display:flex;align-items:flex-end;justify-content:center;z-index:120}
-.wheel-sheet{width:min(420px,100%);background:#fff;border-radius:20px 20px 0 0;padding:6px 12px calc(10px + env(safe-area-inset-bottom,0px))}
-.wheel-bar{display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:16px;color:#111827}
-.wheel-bar button,.wheel-clear{border:none;background:none;font-size:16px;padding:12px 10px;color:var(--t-mid,#1D9E75)}
-.wheel-cols{position:relative;display:grid;grid-template-columns:1fr 1fr 1fr;height:220px}
-.wheel-band{position:absolute;left:0;right:0;top:88px;height:44px;background:#f0f1f3;border-radius:10px}
-.wheel-col{position:relative;height:220px;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;padding:88px 0;scrollbar-width:none;touch-action:pan-y;-webkit-mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent)}
-.wheel-col::-webkit-scrollbar{display:none}
-.wheel-row{height:44px;line-height:44px;text-align:center;font-size:21px;color:#9ca3af;scroll-snap-align:center;user-select:none;-webkit-user-select:none;cursor:pointer}
-.wheel-row.on{color:#111827;font-weight:700;font-size:24px}
-.wheel-clear{display:block;margin:4px auto 0;font-size:14px;color:#6b7280}
 label{font-size:12px;font-weight:500;color:#6b7280;display:block;margin-bottom:4px;margin-top:12px}
 @media(max-width:480px){
 .cal-cell{min-height:48px!important;padding:3px 2px!important}
@@ -721,61 +709,15 @@ function loadUsualTime(){
   }catch(err){}
   return null;
 }
-const WHEEL_ROW=44;
-// One scrolling column. Short lists are repeated so they spin round and
-// round; the position is moved back to the middle copy near either end.
-function WheelColumn({label,list,copies,initial,colRef,onMove}){
-  const [at,setAt]=useState(Math.floor(copies/2)*list.length+Math.max(0,list.indexOf(initial)));
-  const settle=useRef(null);
-  React.useLayoutEffect(()=>{colRef.current.scrollTop=at*WHEEL_ROW;return ()=>clearTimeout(settle.current);},[]);
-  const onScroll=()=>{
-    const col=colRef.current;
-    const i=Math.max(0,Math.min(list.length*copies-1,Math.round(col.scrollTop/WHEEL_ROW)));
-    setAt(i);
-    onMove(list[i%list.length]);
-    clearTimeout(settle.current);
-    if(copies>1) settle.current=setTimeout(()=>{
-      if(i<list.length||i>=(copies-1)*list.length) col.scrollTop=(Math.floor(copies/2)*list.length+i%list.length)*WHEEL_ROW;
-    },250);
-  };
-  const rows=[];
-  for(let i=0;i<list.length*copies;i++) rows.push(e('div',{key:i,role:'option','aria-selected':i===at,
-    className:'wheel-row'+(i===at?' on':''),
-    onClick:()=>colRef.current.scrollTo({top:i*WHEEL_ROW,behavior:'smooth'})},list[i%list.length]));
-  return e('div',{className:'wheel-col',ref:colRef,onScroll,role:'listbox','aria-label':label,tabIndex:0},rows);
+// What someone types on the number pad: 7, 730, 1030, 7:30 or 1930.
+function parseTypedTime(text){
+  const t=String(text||'').trim();
+  const m=t.match(/^(\d{1,2}):(\d{2})$/)||t.match(/^(\d{1,2})(\d{2})$/)||t.match(/^(\d{1,2})()$/);
+  if(!m) return null;
+  const hour=+m[1], minute=+(m[2]||0);
+  return hour>=1&&hour<=23&&minute<=59?{hour,minute}:null;
 }
-function TimeWheel({start,onDone,onClear,onCancel}){
-  const from=start===null?19*60:start;
-  const hours=['1','2','3','4','5','6','7','8','9','10','11','12'];
-  // An older gig at, say, 7:10 keeps its own minute on the wheel.
-  const minutes=[...new Set(['00','15','30','45',String(from%60).padStart(2,'0')])].sort();
-  const first={h:String(Math.floor(from/60)%12||12),m:String(from%60).padStart(2,'0'),a:from<720?'AM':'PM'};
-  const [shown,setShown]=useState(first);
-  const refs={h:useRef(null),m:useRef(null),a:useRef(null)};
-  const move=k=>v=>setShown(prev=>prev[k]===v?prev:{...prev,[k]:v});
-  const done=()=>{
-    // Read the columns themselves, in case one is still moving.
-    const read=(k,list)=>list[Math.max(0,Math.round(refs[k].current.scrollTop/WHEEL_ROW))%list.length];
-    const h=+read('h',hours), m=+read('m',minutes), a=read('a',['AM','PM'])||'PM';
-    onDone((h%12+(a==='PM'?12:0))*60+m);
-  };
-  return e('div',{className:'wheel-shade',onClick:ev=>{ev.stopPropagation();onCancel();}},
-    e('div',{className:'wheel-sheet',role:'dialog','aria-label':'Start time',onClick:ev=>ev.stopPropagation()},
-      e('div',{className:'wheel-bar'},
-        e('button',{type:'button',onClick:onCancel},'Cancel'),
-        e('span',null,shown.h+':'+shown.m+' '+shown.a),
-        e('button',{type:'button',onClick:done,style:{fontWeight:700}},'Done')
-      ),
-      e('div',{className:'wheel-cols'},
-        e('div',{className:'wheel-band'}),
-        e(WheelColumn,{label:'Hour',list:hours,copies:7,initial:first.h,colRef:refs.h,onMove:move('h')}),
-        e(WheelColumn,{label:'Minutes',list:minutes,copies:15,initial:first.m,colRef:refs.m,onMove:move('m')}),
-        e(WheelColumn,{label:'AM or PM',list:['AM','PM'],copies:1,initial:first.a,colRef:refs.a,onMove:move('a')})
-      ),
-      e('button',{type:'button',className:'wheel-clear',onClick:onClear},'No time yet')
-    )
-  );
-}
+const hourMinute=min=>clockText(min).slice(0,-3);
 
 // One file input covers "Photos" and "Files\" — the browser/OS picker
 // already offers both sources for the same <input type=file>. What we do
@@ -2421,22 +2363,57 @@ async function trySharePhotoFile(src,name){
 
 function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
   // A new gig starts with the time and length of the last one added here.
-  const [usual]=useState(()=>gig?.id?null:loadUsualTime());
-  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
+  const [usual]=useState(()=>loadUsualTime());
+  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:!gig?.id&&usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
   const [form,setForm]=useState(gig||blank);
-  const [length,setLength]=useState(()=>gig?.id?parseSetTime(gig.time).length:(usual?usual.length:240));
-  const [wheelOpen,setWheelOpen]=useState(false);
+  // The time the form opened with: the gig's own, or the usual one for a new gig.
+  const [opened]=useState(()=>({text:form.time||'',...parseSetTime(form.time)}));
+  const [typed,setTyped]=useState(()=>opened.start===null?'':hourMinute(opened.start));
+  const [half,setHalf]=useState(()=>opened.start!==null&&opened.start<720?'AM':'PM');
+  const halfTapped=useRef(false);
+  const [checked,setChecked]=useState(false); // only complain once typing has stopped
+  const [length,setLength]=useState(()=>opened.start!==null?opened.length:(usual?usual.length:240));
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const isNew=!gig?.id;
   // form.time is only rewritten when the time or length is actually changed,
-  // so wording the wheel can't read ("TBD", "7-10") is left as it was.
-  const timeText=(form.time||'').trim();
-  const start=parseSetTime(timeText).start;
-  const pickStart=min=>{setWheelOpen(false);if(min!==start)set('time',formatSetTime(min,length));};
-  const pickLength=min=>{setLength(min);if(start!==null)set('time',formatSetTime(start,min));};
+  // so wording the number pad can't type ("TBD", "7-10") is left as it was.
+  const read=parseTypedTime(typed);
+  const invalid=typed.trim()!==''&&!read;
+  // 13 and up is a 24-hour time, so it can only be the afternoon or evening.
+  const halfFor=(r,chosen)=>r&&r.hour>12?'PM':chosen;
+  const startFor=(r,chosen)=>!r?null:r.hour>12?r.hour*60+r.minute:(r.hour%12+(chosen==='PM'?12:0))*60+r.minute;
+  const start=startFor(read,half);
+  const timeFor=(min,len)=>min===opened.start&&len===opened.length?opened.text:formatSetTime(min,len);
+  const typeTime=value=>{
+    const text=value.replace(/[^\d:]/g,'').slice(0,5);
+    // A new gig assumes PM for a freshly typed time, unless AM was tapped.
+    const chosen=!gig?.id&&!halfTapped.current?'PM':half;
+    setTyped(text);setHalf(chosen);setChecked(false);
+    const r=parseTypedTime(text);
+    if(r) set('time',timeFor(startFor(r,chosen),length));
+    // Emptied: no time, except that wording we couldn't read stays put.
+    else if(!text) set('time',opened.start===null?opened.text:'');
+  };
+  const tidyTime=()=>{
+    setChecked(true);
+    if(read){setHalf(halfFor(read,half));setTyped(hourMinute(start));}
+  };
+  const flipHalf=()=>{
+    const next=halfFor(read,half)==='PM'?'AM':'PM';
+    halfTapped.current=true;setHalf(next);
+    if(!read) return;
+    const hour=read.hour>12?read.hour-12:read.hour;
+    setTyped(hour+':'+String(read.minute).padStart(2,'0'));
+    set('time',timeFor(startFor({hour,minute:read.minute},next),length));
+  };
+  const pickLength=min=>{setLength(min);if(start!==null)set('time',timeFor(start,min));};
   const lengths=[60,120,180,240,300,360,420,480];
   if(length&&!lengths.includes(length)) lengths.push(length);
   lengths.sort((x,y)=>x-y);
+  const showError=checked&&invalid;
+  const timeNote=showError?'That isn\'t a time. Try 730.'
+    :start!==null?clockText(start)+(length?', ends at '+clockText(start+length):'')
+    :!typed&&form.time?'Saved as “'+form.time+'”. Type a time to replace it.':'';
   return e('div',{className:'overlay',onClick:onClose},
     e('div',{className:'modal',onClick:ev=>ev.stopPropagation()},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'1rem'}},
@@ -2455,15 +2432,21 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
       e('div',{key:'time'},
         e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}},
           e('div',{style:{minWidth:0}},e('label',null,'Start time'),
-            e('button',{type:'button',className:'time-field','aria-label':'Start time','aria-haspopup':'dialog',onClick:()=>setWheelOpen(true),
-              style:{color:start===null&&!timeText?'#9ca3af':'#111827'}},
-              start!==null?clockText(start):(timeText||'Set time'))),
+            e('div',{style:{display:'flex',gap:6}},
+              e('input',{type:'text',inputMode:'numeric',autoComplete:'off','aria-label':'Start time','aria-invalid':showError,
+                value:typed,placeholder:'e.g. 730',
+                onChange:ev=>typeTime(ev.target.value),onBlur:tidyTime,
+                // Select what's there, so typing replaces it.
+                onFocus:ev=>{const box=ev.target;setTimeout(()=>box.setSelectionRange(0,box.value.length),0);},
+                style:{flex:1,minWidth:0,...(showError?{borderColor:'#dc2626'}:{})}}),
+              e('button',{type:'button','aria-label':'AM or PM',onClick:flipHalf,
+                style:{padding:'0 10px',fontSize:13,fontWeight:700,flexShrink:0}},halfFor(read,half)))),
           e('div',{style:{minWidth:0}},e('label',null,'Length'),
             e('select',{'aria-label':'Length',value:length||'',onChange:ev=>pickLength(ev.target.value?+ev.target.value:null)},
               e('option',{value:''},'No end time'),
               lengths.map(m=>e('option',{key:m,value:m},lengthLabel(m)))))
         ),
-        start!==null&&length&&e('div',{className:'time-ends',style:{fontSize:12,color:'#6b7280',marginTop:6}},'Ends at '+clockText(start+length))
+        timeNote&&e('div',{className:'time-note',style:{fontSize:12,color:showError?'#dc2626':'#6b7280',marginTop:6}},timeNote)
       ),
       e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginTop:12}},
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
@@ -2492,14 +2475,13 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         e('button',{onClick:onClose},'Cancel'),
         e('button',{onClick:()=>{
           if(!form.date||!form.venue) return;
+          if(invalid){setChecked(true);return;}
           if(isNew&&start!==null){try{localStorage.setItem(USUAL_TIME_KEY,JSON.stringify({start,length}));}catch(err){}}
           onSave({...form,id:gig?.id||Date.now()});
         },
           style:{background:'var(--t-mid,#1D9E75)',color:'var(--t-mid-text,#fff)',border:'none',fontWeight:500}},isNew?'Add gig':'Save changes')
       )
-    ),
-    wheelOpen&&e(TimeWheel,{start,onDone:pickStart,onCancel:()=>setWheelOpen(false),
-      onClear:()=>{setWheelOpen(false);set('time','');}})
+    )
   );
 }
 
