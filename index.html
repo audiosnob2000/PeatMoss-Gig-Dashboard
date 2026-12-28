@@ -165,6 +165,39 @@ function guessGigType(title){
   if(PRIVATE_EVENT_WORDS.test(t)) return 'private event';
   return 'bar';
 }
+// "6 PM" and "6:00 PM–10:00 PM" are the same start. An empty or unreadable time matches anything.
+function showStart(time){
+  const m=String(time||'').match(/^\s*(\d{1,2})(?::(\d\d))?\s*([ap])?/i);
+  if(!m) return null;
+  const half=m[3]||(String(time).match(/[ap](?=\.?m)/i)||[])[0]||'';
+  return (+m[1]%12)*60+(+m[2]||0)+(half.toLowerCase()==='p'?720:0);
+}
+function startsAgree(a,b){const x=showStart(a),y=showStart(b);return x===null||y===null||x===y;}
+// One show typed in twice (once in the app, once straight into Google Calendar, with slightly different names) is shown once.
+// Only for display: nothing is removed from the database here. The Google Calendar entry is the one kept. An app copy is folded
+// into it when both are on the same date, one name contains the other (whole words), and their start times don't disagree.
+function combineDoubles(gigs,calIds){
+  const onCal=g=>calIds.size?calIds.has(String(g.id)):!!g.fromCalendar;
+  const words=g=>' '+String(g.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+  const main=gigs.filter(onCal);
+  const into=new Map(),copies=new Map();
+  gigs.forEach(c=>{
+    if(onCal(c)) return;
+    const a=words(c);
+    const m=a.trim()&&main.find(g=>{
+      const b=words(g);
+      return g.date===c.date&&b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
+    });
+    if(!m) return;
+    const k=String(m.id),merged=into.get(k)||{...m};
+    ['time','location','notes'].forEach(f=>{if(!merged[f]&&c[f]) merged[f]=c[f];});
+    if(c.selfPA) merged.selfPA=true;
+    into.set(k,merged);
+    copies.set(k,[...(copies.get(k)||[]),c.id]);
+  });
+  const hidden=new Set([].concat(...copies.values()));
+  return{shown:gigs.filter(g=>!hidden.has(g.id)).map(g=>into.get(String(g.id))||g),copies};
+}
 const STATUSES=["confirmed","hold","cancelled"];
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const FULL_MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -3905,6 +3938,17 @@ function App(){
   // of chosen list ids, remembered for every gig until changed. Saved with the lists themselves, so it follows the person.
   const [gigDayLists,setGigDayLists]=useState(()=>{try{const s=localStorage.getItem('pmtf_gigday_lists');const v=s?JSON.parse(s):null;return Array.isArray(v)?v:null;}catch{return null;}});
   const [mileageLog,setMileageLog]=useState(()=>{try{const s=localStorage.getItem('pmtf_mileage');return s?JSON.parse(s):[];}catch{return [];}});
+  // The ids Google Calendar held at the last sync, so an app copy can be told apart from the calendar's own entry.
+  const [calIds,setCalIds]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem('pmtf_cal_ids')||'[]'));}catch{return new Set();}});
+  useEffect(()=>{try{localStorage.setItem('pmtf_cal_ids',JSON.stringify([...calIds]));}catch{}},[calIds]);
+  const {shown:shownGigs,copies:doubleCopies}=useMemo(()=>combineDoubles(gigs,calIds),[gigs,calIds]);
+  // Removes the hidden copies for good, once the show they were folded into is edited or deleted; otherwise they would reappear.
+  const dropCopies=id=>{
+    const ids=doubleCopies.get(String(id));
+    if(!ids) return;
+    setGigs(p=>p.filter(x=>!ids.includes(x.id)));
+    ids.forEach(c=>db.collection('gigs').doc(String(c)).delete().catch(reportWriteError('delete this gig')));
+  };
   const [unpaidGigIds,setUnpaidGigIds]=useState(()=>{try{const s=localStorage.getItem('pmtf_unpaid_gigs');return s?JSON.parse(s):[];}catch{return [];}});
   // Gigs the person has said are paid. Tonight's gig is shown as unpaid on Gig Day until it is marked paid, and a gig that
   // is still unmarked once its day has passed is flagged unpaid (see the effect below), so "paid" has to be remembered.
@@ -4390,10 +4434,18 @@ function App(){
   useEffect(()=>{
     if(!unpaidReady)return;
     if(!unpaidTrackFrom){setUnpaidTrackFrom(todayStr);return;}
-    const need=gigs.filter(g=>g.date>=unpaidTrackFrom&&g.date<todayStr&&g.status!=='cancelled'&&g.status!=='hold'&&!g.deletedAt
+    const need=shownGigs.filter(g=>g.date>=unpaidTrackFrom&&g.date<todayStr&&g.status!=='cancelled'&&g.status!=='hold'&&!g.deletedAt
       &&!unpaidGigIds.includes(g.id)&&!paidGigIds.includes(g.id)).map(g=>g.id);
     if(need.length) setUnpaidGigIds(p=>[...new Set([...p,...need])]);
-  },[unpaidReady,unpaidTrackFrom,gigs,unpaidGigIds,paidGigIds,todayStr]);
+  },[unpaidReady,unpaidTrackFrom,shownGigs,unpaidGigIds,paidGigIds,todayStr]);
+  useEffect(()=>{
+    const move=[];
+    doubleCopies.forEach((ids,k)=>{
+      const keep=shownGigs.find(g=>String(g.id)===k);
+      if(keep&&!unpaidGigIds.includes(keep.id)&&!paidGigIds.includes(keep.id)&&ids.some(i=>unpaidGigIds.includes(i))) move.push(keep.id);
+    });
+    if(move.length) setUnpaidGigIds(p=>[...new Set([...p,...move])]);
+  },[doubleCopies,shownGigs,unpaidGigIds,paidGigIds]);
   // Offline = the phone says it has no connection, OR the server has not answered for a few seconds (a bar of signal that carries
   // nothing). The second part watches whether one small document is coming from the server or only from the phone's saved copy;
   // that costs nothing extra (it is a document the app already reads, and the "from the saved copy" flag is not a read).
@@ -4573,7 +4625,7 @@ function App(){
       setGigs(prev=>{
         let next=prev;
         if(removedIds.size) next=next.filter(g=>!(removedIds.has(String(g.id))&&!g.fromCalendar));
-        const localCalKeys=new Set(next.filter(g=>g.fromCalendar).map(dedupeKey));
+        const localCal=next.filter(g=>g.fromCalendar);
         const byId=new Map(next.map(g=>[String(g.id),g]));
         remoteGigs.forEach(rg=>{
           const existing=byId.get(String(rg.id));
@@ -4590,7 +4642,7 @@ function App(){
               byId.set(String(rg.id),{...existing,notes:rg.notes,type:rg.type,status:rg.status,selfPA:rg.selfPA});
             }
           }
-          else if(!localCalKeys.has(dedupeKey(rg))) byId.set(String(rg.id),rg);
+          else if(!localCal.some(cg=>dedupeKey(cg)===dedupeKey(rg)&&startsAgree(cg.time,rg.time))) byId.set(String(rg.id),rg);
         });
         return Array.from(byId.values());
       });
@@ -4954,7 +5006,7 @@ function App(){
   // the next sync. Refuse it outright instead of pretending it saved.
   const CALENDAR_OWNED_FIELDS=[['date','date'],['venue','venue name'],['location','location'],['time','set time']];
   const saveGig=async g=>{
-    const before=gigs.find(x=>x.id===g.id);
+    const before=shownGigs.find(x=>x.id===g.id);
     if(!googleAccessToken&&g.fromCalendar&&before){
       const changed=CALENDAR_OWNED_FIELDS.filter(([f])=>String(before[f]??'')!==String(g[f]??''));
       if(changed.length){
@@ -4992,6 +5044,8 @@ function App(){
     // everywhere instantly instead of waiting on the next calendar sync.
     const{id:_gid,...gigBody}=g;
     db.collection('gigs').doc(String(g.id)).set(gigBody).catch(reportWriteError('save this gig'));
+    if(before) dropCopies(g.id);
+    if(googleAccessToken&&g.fromCalendar) setCalIds(p=>p.size?new Set([...p,String(g.id)]):p);
     // Your own additions and edits aren't news to you.
     markGigSeen(g);
     setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
@@ -5013,6 +5067,7 @@ function App(){
         return;
       }
     }
+    dropCopies(id);
     setGigs(p=>p.filter(x=>x.id!==id));
     db.collection('gigs').doc(String(id)).delete().catch(reportWriteError('delete this gig'));
     closeModal();
@@ -5083,7 +5138,8 @@ function App(){
         // otherwise never get filtered out above, and every matching date would
         // show the same gig twice forever.
         const dedupeKey=g=>g.date+'|'+(g.venue||'').trim().toLowerCase();
-        const calKeys=new Set(calGigs.map(dedupeKey));
+        const calMatch=g=>calGigs.find(cg=>dedupeKey(cg)===dedupeKey(g)&&startsAgree(cg.time,g.time));
+        setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
           // Calendar gets superseded right here by its calendar-sourced
@@ -5091,11 +5147,10 @@ function App(){
           // local one — otherwise-identical gig, brand new id. Remap any
           // unpaid mark onto that new id so it isn't silently lost the next
           // time the app opens and this sync runs again.
-          const calByKey=new Map(calGigs.map(g=>[dedupeKey(g),g]));
           const idRemap=new Map();
           prev.forEach(g=>{
-            if(!g.fromCalendar&&calKeys.has(dedupeKey(g))){
-              const matched=calByKey.get(dedupeKey(g));
+            if(!g.fromCalendar){
+              const matched=calMatch(g);
               if(matched) idRemap.set(g.id,matched.id);
             }
           });
@@ -5114,7 +5169,7 @@ function App(){
             if(!existing)return cg;
             return{...cg,notes:existing.notes,type:existing.type,status:existing.status,selfPA:existing.selfPA};
           });
-          return [...prev.filter(g=>!g.fromCalendar&&!calKeys.has(dedupeKey(g))),...mergedCalGigs];
+          return [...prev.filter(g=>!g.fromCalendar&&!calMatch(g)),...mergedCalGigs];
         });
         setLastSynced(new Date().toLocaleTimeString());
       } else if(!silent){
@@ -5268,21 +5323,21 @@ function App(){
   };
   // ────────────────────────────────────────────────────────────────────────
 
-  const todaysGigs=gigs.filter(g=>g.date===todayStr&&g.status!=='cancelled');
-  const gigAfterToday=[...gigs].filter(g=>g.date>todayStr&&g.status!=='cancelled').sort((a,b)=>a.date>b.date?1:-1)[0];
+  const todaysGigs=shownGigs.filter(g=>g.date===todayStr&&g.status!=='cancelled');
+  const gigAfterToday=[...shownGigs].filter(g=>g.date>todayStr&&g.status!=='cancelled').sort((a,b)=>a.date>b.date?1:-1)[0];
   // Unpaid means flagged unpaid, or a gig on today's date that has not been marked paid (shown that way on Gig Day).
-  const isUnpaidNow=id=>unpaidGigIds.includes(id)||(!paidGigIds.includes(id)&&gigs.some(g=>g.id===id&&g.date===todayStr&&g.status!=='cancelled'));
+  const isUnpaidNow=id=>unpaidGigIds.includes(id)||(!paidGigIds.includes(id)&&shownGigs.some(g=>g.id===id&&g.date===todayStr&&g.status!=='cancelled'));
   const markPaid=ids=>{setUnpaidGigIds(p=>p.filter(x=>!ids.includes(x)));setPaidGigIds(p=>[...new Set([...p,...ids])]);};
   const markUnpaid=ids=>{setPaidGigIds(p=>p.filter(x=>!ids.includes(x)));setUnpaidGigIds(p=>[...new Set([...p,...ids])]);};
   const toggleUnpaidGig=id=>isUnpaidNow(id)?markPaid([id]):markUnpaid([id]);
 
-  const upcomingGigsAll=gigs.filter(g=>g.date>=todayStr);
+  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr);
   // "Show past gigs" off should still surface gigs marked unpaid, even once
   // their date has passed — otherwise a gig you're tracking as unpaid just
   // vanishes the moment its date passes. Calendar and Shows each have their
   // own on/off for this now, so one tab can hide past gigs while the other
   // still shows them.
-  const listGigs=settings.showPastShows?gigs:gigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id));
+  const listGigs=settings.showPastShows?shownGigs:shownGigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id));
   const upcomingCount=upcomingGigsAll.length;
   const confirmed=upcomingGigsAll.filter(g=>g.status==='confirmed').length;
   const weddings=upcomingGigsAll.filter(g=>g.type==='wedding').length;
@@ -5290,7 +5345,7 @@ function App(){
   const upcoming=useMemo(()=>[...listGigs].sort((a,b)=>{
     const va=a[sort.col]||'',vb=b[sort.col]||'';
     return va<vb?-sort.dir:va>vb?sort.dir:0;
-  }),[gigs,sort,settings.showPastShows,unpaidGigIds,todayStr]);
+  }),[shownGigs,sort,settings.showPastShows,unpaidGigIds,todayStr]);
   const filteredUpcoming=useMemo(()=>{
     const q=showsSearch.trim().toLowerCase();
     if(!q)return upcoming;
@@ -5303,11 +5358,11 @@ function App(){
   },[upcoming,showsSearch]);
 
   const chartData=useMemo(()=>MONTHS.map((m,i)=>{
-    const mg=(chartShowPast?gigs:upcomingGigsAll).filter(g=>{const d=new Date(g.date+'T12:00:00');return d.getFullYear()===chartYear&&d.getMonth()===i;});
+    const mg=(chartShowPast?shownGigs:upcomingGigsAll).filter(g=>{const d=new Date(g.date+'T12:00:00');return d.getFullYear()===chartYear&&d.getMonth()===i;});
     return{month:m,count:mg.length,weddings:mg.filter(g=>g.type==='wedding').length,private:mg.filter(g=>g.type==='private event').length,regular:mg.filter(g=>g.type==='bar'||g.type==='other').length};
-  }),[gigs,chartYear,chartShowPast,upcomingGigsAll]);
+  }),[shownGigs,chartYear,chartShowPast,upcomingGigsAll]);
 
-  const gigsByDate=useMemo(()=>{const m={};(settings.showPast?gigs:gigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id))).forEach(g=>{if(!m[g.date])m[g.date]=[];m[g.date].push(g);});return m;},[gigs,settings.showPast,unpaidGigIds,todayStr]);
+  const gigsByDate=useMemo(()=>{const m={};(settings.showPast?shownGigs:shownGigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id))).forEach(g=>{if(!m[g.date])m[g.date]=[];m[g.date].push(g);});return m;},[shownGigs,settings.showPast,unpaidGigIds,todayStr]);
   const unavailableByDate=useMemo(()=>{const m={};unavailable.forEach(u=>{if(!m[u.date])m[u.date]=[];m[u.date].push(u);});return m;},[unavailable]);
   const unavailId=date=>date+'__'+getUserId();
   const markUnavailable=(date,name)=>{
@@ -5332,10 +5387,10 @@ function App(){
   const changesComputedRef=useRef(false);
   const saveSeenGigsSnapshot=useCallback(()=>{
     try{
-      const snap=gigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''}));
+      const snap=shownGigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''}));
       localStorage.setItem('pmtf_last_seen_gigs',JSON.stringify(snap));
     }catch{}
-  },[gigs]);
+  },[shownGigs]);
   useEffect(()=>{
     if(changesComputedRef.current)return;
     // Debounce against the initial burst of Firestore snapshot updates on
@@ -5349,7 +5404,7 @@ function App(){
       if(!lastSeen){saveSeenGigsSnapshot();return;} // first-ever load — nothing to compare against yet
       const prevById=new Map(lastSeen.map(g=>[String(g.id),g]));
       const added=[],timeChanged=[],notesChanged=[];
-      gigs.forEach(g=>{
+      shownGigs.forEach(g=>{
         if(g.status==='cancelled')return;
         const prev=prevById.get(String(g.id));
         if(!prev){added.push(g);return;}
@@ -5362,7 +5417,7 @@ function App(){
       }
     },1200);
     return ()=>clearTimeout(t);
-  },[gigs,saveSeenGigsSnapshot]);
+  },[shownGigs,saveSeenGigsSnapshot]);
   const dismissChangeSummary=()=>{
     saveSeenGigsSnapshot();
     setChangeSummary(null);
@@ -5693,7 +5748,7 @@ function App(){
   // isn't coming, there is nothing useful behind this.
   if(accessDenied)return e(SignInGate,{authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,theme});
 
-  if(showSettings)return e(SettingsPage,{gigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword});
+  if(showSettings)return e(SettingsPage,{gigs:shownGigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword});
 
   const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
