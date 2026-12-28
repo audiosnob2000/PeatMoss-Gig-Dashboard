@@ -3770,12 +3770,12 @@ function friendlyAuthError(err){
 // day of a show.
 function GigDayCard({icon,title,action,onAction,theme,children}){
   return e('div',{style:{border:'1px solid #e5e7eb',borderRadius:12,overflow:'hidden',marginBottom:10,background:'#fff'}},
-    e('div',{style:{display:'flex',alignItems:'center',gap:7,padding:'9px 12px',background:'#fafbfa',borderBottom:'1px solid #e5e7eb'}},
+    e('div',{style:{display:'flex',alignItems:'center',gap:7,padding:'9px 12px',background:'#fafbfa',borderBottom:children?'1px solid #e5e7eb':'none'}},
       e('span',{style:{fontSize:13}},icon),
       e('span',{style:{fontSize:11,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.05em',color:'#4b5563',flex:1}},title),
       action&&e('span',{onClick:onAction,style:{fontSize:11,fontWeight:600,color:theme.mid,cursor:'pointer'}},action)
     ),
-    e('div',{style:{padding:'11px 12px'}},children)
+    children&&e('div',{style:{padding:'11px 12px'}},children)
   );
 }
 // The maps chooser, GPS-tracking confirmation/banner, and related modals —
@@ -3928,7 +3928,8 @@ function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds
         e('div',{style:{fontSize:21,fontWeight:700,lineHeight:1.15,letterSpacing:'-0.01em',marginBottom:2}},(gig.selfPA?'🔊 ':'')+gig.venue),
         e('div',{style:{fontSize:12,opacity:0.88}},
           new Date(gig.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+
-          (gig.location?' · '+gig.location:'')+(gig.time?' · '+gig.time:'')
+          // One show: its address and time are in the cards right below. Two or more: keep them here, to tell the shows apart.
+          (todaysGigs.length>1?(gig.location?' · '+gig.location:'')+(gig.time?' · '+gig.time:''):'')
         ),
         e(Badge,{status:gig.status})
       ))
@@ -3976,9 +3977,7 @@ function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds
           e('div',{style:{fontSize:12.5,lineHeight:1.5,color:'#374151',background:'#FFFBEB',border:'1px solid #FDE68A',borderRadius:9,padding:'9px 11px',whiteSpace:'pre-wrap'}},gig.notes)
         )
       )),
-      stagePlotSet&&e(GigDayCard,{icon:'🎛️',title:'Stage plot',theme,action:'View ›',onAction:openStagePlot},
-        e('div',{style:{fontSize:12.5,color:'#6b7280'}},'Tap to open what you saved in Settings.')
-      ),
+      stagePlotSet&&e(GigDayCard,{icon:'🎛️',title:'Stage plot',theme,action:'View ›',onAction:openStagePlot}),
       e(GigDayCard,{icon:'✅',title:'What to bring',theme,action:members.length>1?'Choose lists ›':undefined,onAction:()=>setPickOpen(true)},
         allItems===0
           ?e('div',{style:{fontSize:12.5,color:'#6b7280'}},'No lists yet — add one in the Checklist tab')
