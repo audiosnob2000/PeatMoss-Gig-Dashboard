@@ -78,6 +78,18 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
 .set-card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden}
 .set-card>.set-row+.set-row{border-top:1px solid #eef0f0}
 .modal{background:#fff;border-radius:16px;padding:1.5rem;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,0.2)}
+button.time-field{width:100%;text-align:left;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;background:#fff;min-height:36px}
+.wheel-shade{position:fixed;inset:0;background:rgba(0,0,0,0.35);display:flex;align-items:flex-end;justify-content:center;z-index:120}
+.wheel-sheet{width:min(420px,100%);background:#fff;border-radius:20px 20px 0 0;padding:6px 12px calc(10px + env(safe-area-inset-bottom,0px))}
+.wheel-bar{display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:16px;color:#111827}
+.wheel-bar button,.wheel-clear{border:none;background:none;font-size:16px;padding:12px 10px;color:var(--t-mid,#1D9E75)}
+.wheel-cols{position:relative;display:grid;grid-template-columns:1fr 1fr 1fr;height:220px}
+.wheel-band{position:absolute;left:0;right:0;top:88px;height:44px;background:#f0f1f3;border-radius:10px}
+.wheel-col{position:relative;height:220px;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;padding:88px 0;scrollbar-width:none;touch-action:pan-y;-webkit-mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent)}
+.wheel-col::-webkit-scrollbar{display:none}
+.wheel-row{height:44px;line-height:44px;text-align:center;font-size:21px;color:#9ca3af;scroll-snap-align:center;user-select:none;-webkit-user-select:none;cursor:pointer}
+.wheel-row.on{color:#111827;font-weight:700;font-size:24px}
+.wheel-clear{display:block;margin:4px auto 0;font-size:14px;color:#6b7280}
 label{font-size:12px;font-weight:500;color:#6b7280;display:block;margin-bottom:4px;margin-top:12px}
 @media(max-width:480px){
 .cal-cell{min-height:48px!important;padding:3px 2px!important}
@@ -664,7 +676,108 @@ function scheduleEndTime(t){
   return end.replace(/:00(?=\s?(AM|PM))/i,'').trim();
 }
 
-// One file input covers "Photos" and "Files" — the browser/OS picker
+// ── Start time + show length ────────────────────────────────────────────
+// A gig's time stays one piece of text ("7:00–11:00 PM"), so calendar sync,
+// reminders and older gigs keep working. These read it into minutes after
+// midnight and write it back in the same style.
+const USUAL_TIME_KEY='pmtf_usual_time';
+function parseSetTime(t){
+  const none={start:null,length:null};
+  const parts=String(t||'').split(/[–—-]/).map(x=>x.trim());
+  if(!t||parts.length>2) return none;
+  const read=parts.map(x=>x.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i));
+  if(read.some(m=>!m)) return none;
+  const marker=read[read.length-1][3];
+  const minutes=read.map(m=>{
+    let h=+m[1]; const min=+(m[2]||0), half=m[3]||marker;
+    if(min>59) return null;
+    if(half){ if(h<1||h>12) return null; h=h%12+(/pm/i.test(half)?12:0); }
+    else if(h<13||h>23||!m[2]) return null; // "7-10" alone could be either half of the day
+    return h*60+min;
+  });
+  if(minutes.some(v=>v===null)) return none;
+  const length=minutes.length===2?(minutes[1]-minutes[0]+1440)%1440:0;
+  return {start:minutes[0],length:length||null};
+}
+function clockText(min){
+  const m=min%1440, h=Math.floor(m/60);
+  return (h%12||12)+':'+String(m%60).padStart(2,'0')+' '+(h<12?'AM':'PM');
+}
+function formatSetTime(start,length){
+  if(start===null) return '';
+  if(!length) return clockText(start);
+  const end=start+length;
+  const sameHalf=end<1440&&Math.floor(start/720)===Math.floor(end/720);
+  return (sameHalf?clockText(start).slice(0,-3):clockText(start))+'–'+clockText(end);
+}
+function lengthLabel(min){
+  if(min%60===0) return min/60+(min===60?' hour':' hours');
+  return (min<60?'':Math.floor(min/60)+' hr ')+(min%60)+' min';
+}
+function loadUsualTime(){
+  try{
+    const u=JSON.parse(localStorage.getItem(USUAL_TIME_KEY));
+    if(u&&Number.isInteger(u.start)) return u;
+  }catch(err){}
+  return null;
+}
+const WHEEL_ROW=44;
+// One scrolling column. Short lists are repeated so they spin round and
+// round; the position is moved back to the middle copy near either end.
+function WheelColumn({label,list,copies,initial,colRef,onMove}){
+  const [at,setAt]=useState(Math.floor(copies/2)*list.length+Math.max(0,list.indexOf(initial)));
+  const settle=useRef(null);
+  React.useLayoutEffect(()=>{colRef.current.scrollTop=at*WHEEL_ROW;return ()=>clearTimeout(settle.current);},[]);
+  const onScroll=()=>{
+    const col=colRef.current;
+    const i=Math.max(0,Math.min(list.length*copies-1,Math.round(col.scrollTop/WHEEL_ROW)));
+    setAt(i);
+    onMove(list[i%list.length]);
+    clearTimeout(settle.current);
+    if(copies>1) settle.current=setTimeout(()=>{
+      if(i<list.length||i>=(copies-1)*list.length) col.scrollTop=(Math.floor(copies/2)*list.length+i%list.length)*WHEEL_ROW;
+    },250);
+  };
+  const rows=[];
+  for(let i=0;i<list.length*copies;i++) rows.push(e('div',{key:i,role:'option','aria-selected':i===at,
+    className:'wheel-row'+(i===at?' on':''),
+    onClick:()=>colRef.current.scrollTo({top:i*WHEEL_ROW,behavior:'smooth'})},list[i%list.length]));
+  return e('div',{className:'wheel-col',ref:colRef,onScroll,role:'listbox','aria-label':label,tabIndex:0},rows);
+}
+function TimeWheel({start,onDone,onClear,onCancel}){
+  const from=start===null?19*60:start;
+  const hours=['1','2','3','4','5','6','7','8','9','10','11','12'];
+  // An older gig at, say, 7:10 keeps its own minute on the wheel.
+  const minutes=[...new Set(['00','15','30','45',String(from%60).padStart(2,'0')])].sort();
+  const first={h:String(Math.floor(from/60)%12||12),m:String(from%60).padStart(2,'0'),a:from<720?'AM':'PM'};
+  const [shown,setShown]=useState(first);
+  const refs={h:useRef(null),m:useRef(null),a:useRef(null)};
+  const move=k=>v=>setShown(prev=>prev[k]===v?prev:{...prev,[k]:v});
+  const done=()=>{
+    // Read the columns themselves, in case one is still moving.
+    const read=(k,list)=>list[Math.max(0,Math.round(refs[k].current.scrollTop/WHEEL_ROW))%list.length];
+    const h=+read('h',hours), m=+read('m',minutes), a=read('a',['AM','PM'])||'PM';
+    onDone((h%12+(a==='PM'?12:0))*60+m);
+  };
+  return e('div',{className:'wheel-shade',onClick:ev=>{ev.stopPropagation();onCancel();}},
+    e('div',{className:'wheel-sheet',role:'dialog','aria-label':'Start time',onClick:ev=>ev.stopPropagation()},
+      e('div',{className:'wheel-bar'},
+        e('button',{type:'button',onClick:onCancel},'Cancel'),
+        e('span',null,shown.h+':'+shown.m+' '+shown.a),
+        e('button',{type:'button',onClick:done,style:{fontWeight:700}},'Done')
+      ),
+      e('div',{className:'wheel-cols'},
+        e('div',{className:'wheel-band'}),
+        e(WheelColumn,{label:'Hour',list:hours,copies:7,initial:first.h,colRef:refs.h,onMove:move('h')}),
+        e(WheelColumn,{label:'Minutes',list:minutes,copies:15,initial:first.m,colRef:refs.m,onMove:move('m')}),
+        e(WheelColumn,{label:'AM or PM',list:['AM','PM'],copies:1,initial:first.a,colRef:refs.a,onMove:move('a')})
+      ),
+      e('button',{type:'button',className:'wheel-clear',onClick:onClear},'No time yet')
+    )
+  );
+}
+
+// One file input covers "Photos" and "Files\" — the browser/OS picker
 // already offers both sources for the same <input type=file>. What we do
 // with the result depends on what got picked:
 //  - an image: downscale before storing as a data URL. A straight-from-
@@ -2307,18 +2420,23 @@ async function trySharePhotoFile(src,name){
 }
 
 function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
-  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:'',selfPA:false,notes:''};
+  // A new gig starts with the time and length of the last one added here.
+  const [usual]=useState(()=>gig?.id?null:loadUsualTime());
+  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
   const [form,setForm]=useState(gig||blank);
+  const [length,setLength]=useState(()=>gig?.id?parseSetTime(gig.time).length:(usual?usual.length:240));
+  const [wheelOpen,setWheelOpen]=useState(false);
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const isNew=!gig?.id;
-  // AM/PM append instead of replace so a range like "7-10" + tap PM becomes
-  // "7-10 PM" — matches the existing convention (both here and in the
-  // reminder Cloud Function) of reading the AM/PM marker off the end of the
-  // string and applying it to the whole time/range.
-  const timeTrimmed=(form.time||'').trim();
-  const isAM=/AM\s*$/i.test(timeTrimmed);
-  const isPM=/PM\s*$/i.test(timeTrimmed);
-  const setAmPm=suffix=>set('time',(timeTrimmed.replace(/\s*(AM|PM)\s*$/i,'').trim()+' '+suffix).trim());
+  // form.time is only rewritten when the time or length is actually changed,
+  // so wording the wheel can't read ("TBD", "7-10") is left as it was.
+  const timeText=(form.time||'').trim();
+  const start=parseSetTime(timeText).start;
+  const pickStart=min=>{setWheelOpen(false);if(min!==start)set('time',formatSetTime(min,length));};
+  const pickLength=min=>{setLength(min);if(start!==null)set('time',formatSetTime(start,min));};
+  const lengths=[60,120,180,240,300,360,420,480];
+  if(length&&!lengths.includes(length)) lengths.push(length);
+  lengths.sort((x,y)=>x-y);
   return e('div',{className:'overlay',onClick:onClose},
     e('div',{className:'modal',onClick:ev=>ev.stopPropagation()},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'1rem'}},
@@ -2335,16 +2453,17 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         e('div',{key:k},e('label',null,lbl),e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value)}))
       ),
       e('div',{key:'time'},
-        e('label',null,'Set time'),
-        e('div',{style:{display:'flex',gap:6}},
-          e('input',{type:'text',value:form.time||'',onChange:ev=>set('time',ev.target.value),style:{flex:1}}),
-          e('button',{type:'button',onClick:()=>setAmPm('AM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isAM?'var(--t-mid,#1D9E75)':'#fff',color:isAM?'var(--t-mid-text,#fff)':'#374151',borderColor:isAM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'AM'),
-          e('button',{type:'button',onClick:()=>setAmPm('PM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isPM?'var(--t-mid,#1D9E75)':'#fff',color:isPM?'var(--t-mid-text,#fff)':'#374151',borderColor:isPM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'PM')
-        )
+        e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}},
+          e('div',{style:{minWidth:0}},e('label',null,'Start time'),
+            e('button',{type:'button',className:'time-field','aria-label':'Start time','aria-haspopup':'dialog',onClick:()=>setWheelOpen(true),
+              style:{color:start===null&&!timeText?'#9ca3af':'#111827'}},
+              start!==null?clockText(start):(timeText||'Set time'))),
+          e('div',{style:{minWidth:0}},e('label',null,'Length'),
+            e('select',{'aria-label':'Length',value:length||'',onChange:ev=>pickLength(ev.target.value?+ev.target.value:null)},
+              e('option',{value:''},'No end time'),
+              lengths.map(m=>e('option',{key:m,value:m},lengthLabel(m)))))
+        ),
+        start!==null&&length&&e('div',{className:'time-ends',style:{fontSize:12,color:'#6b7280',marginTop:6}},'Ends at '+clockText(start+length))
       ),
       e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginTop:12}},
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
@@ -2371,10 +2490,16 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
       e('div',{style:{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'1.25rem'}},
         !isNew&&e('button',{onClick:()=>onDelete(gig.id),style:{marginRight:'auto',color:'#b91c1c',borderColor:'#fca5a5'}},'Delete'),
         e('button',{onClick:onClose},'Cancel'),
-        e('button',{onClick:()=>{if(form.date&&form.venue)onSave({...form,id:gig?.id||Date.now()})},
+        e('button',{onClick:()=>{
+          if(!form.date||!form.venue) return;
+          if(isNew&&start!==null){try{localStorage.setItem(USUAL_TIME_KEY,JSON.stringify({start,length}));}catch(err){}}
+          onSave({...form,id:gig?.id||Date.now()});
+        },
           style:{background:'var(--t-mid,#1D9E75)',color:'var(--t-mid-text,#fff)',border:'none',fontWeight:500}},isNew?'Add gig':'Save changes')
       )
-    )
+    ),
+    wheelOpen&&e(TimeWheel,{start,onDone:pickStart,onCancel:()=>setWheelOpen(false),
+      onClear:()=>{setWheelOpen(false);set('time','');}})
   );
 }
 
