@@ -109,7 +109,9 @@ Built to the plan above. Choices made along the way:
 ### Other app items to come back to (not billing)
 - [ ] **Separate show times (from the original Gig Day mock-up).** Load-in, soundcheck, downbeat and end for each show;
       today a show has one start-to-end time.
-- [ ] **Gig Day countdown and "Leave by" (mock-up).** Drive time from home and when to leave; needs the Google Routes setup.
+- [ ] **Show length buttons when adding a gig (owner asked; replaces "Leave by").** 1, 2, 3 or 4 hours. The last pick stays
+      selected for new gigs until another is chosen.
+- [ ] **Gig Day countdown to load-in (mock-up).** No "Leave by" and no drive-time lookup.
 - [ ] **Gig Day "Who's in" card (mock-up).** Who is playing tonight.
 - [ ] **Gig Day "Close it out" card (mock-up).** After the show: payout, your split, miles, Mark paid, log the drive home.
 - [ ] **"Tonight's set" on Gig Day (mocked up, not built; owner asked for it to go on the list).** A new card under "Getting there":
