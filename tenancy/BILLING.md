@@ -109,7 +109,7 @@ Built to the plan above. Choices made along the way:
 ### Other app items to come back to (not billing)
 - [ ] **"Tonight's set" on Gig Day (mocked up, not built; owner asked for it to go on the list).** A new card under "Getting there":
       "Choose a set" picks one of the band's set lists for that show; the card then shows its name, sets and song count, with
-      "Change" and "Start the set" (opens Perform mode on the first song). Suggested, not yet confirmed: one set per show, seen by
+      "Change" and "Start the set" (opens Perform mode on the first song). Confirmed by the owner: one set per show, seen by
       the whole band, and a "Set list" line in the show's details so it can be picked ahead of time.
 - [ ] **Keep storage costs under control (owner added this).**
       1. **Limit storage per band, say 2 GB** (guards costs better than a member cap). Not built. Storage rules cannot add up file sizes, so it needs a server
