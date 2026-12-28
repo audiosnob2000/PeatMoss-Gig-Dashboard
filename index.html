@@ -80,6 +80,7 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
 .set-card>.set-row+.set-row{border-top:1px solid #eef0f0}
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:100;padding:1rem}
 .modal{background:#fff;border-radius:16px;padding:1.5rem;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,0.2)}
+.overlay>.modal{max-height:100%;overflow-y:auto;overscroll-behavior:contain}
 label{font-size:12px;font-weight:500;color:#6b7280;display:block;margin-bottom:4px;margin-top:12px}
 @media(max-width:480px){
 .cal-cell{min-height:48px!important;padding:3px 2px!important}
@@ -159,6 +160,39 @@ function guessGigType(title){
   if(t.toLowerCase().includes('wedding')) return 'wedding';
   if(PRIVATE_EVENT_WORDS.test(t)) return 'private event';
   return 'bar';
+}
+// "6 PM" and "6:00 PM–10:00 PM" are the same start. An empty or unreadable time matches anything.
+function showStart(time){
+  const m=String(time||'').match(/^\s*(\d{1,2})(?::(\d\d))?\s*([ap])?/i);
+  if(!m) return null;
+  const half=m[3]||(String(time).match(/[ap](?=\.?m)/i)||[])[0]||'';
+  return (+m[1]%12)*60+(+m[2]||0)+(half.toLowerCase()==='p'?720:0);
+}
+function startsAgree(a,b){const x=showStart(a),y=showStart(b);return x===null||y===null||x===y;}
+// One show typed in twice (once in the app, once straight into Google Calendar, with slightly different names) is shown once.
+// Only for display: nothing is removed from the database here. The Google Calendar entry is the one kept. An app copy is folded
+// into it when both are on the same date, one name contains the other (whole words), and their start times don't disagree.
+function combineDoubles(gigs,calIds){
+  const onCal=g=>calIds.size?calIds.has(String(g.id)):!!g.fromCalendar;
+  const words=g=>' '+String(g.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+  const main=gigs.filter(onCal);
+  const into=new Map(),copies=new Map();
+  gigs.forEach(c=>{
+    if(onCal(c)) return;
+    const a=words(c);
+    const m=a.trim()&&main.find(g=>{
+      const b=words(g);
+      return g.date===c.date&&b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
+    });
+    if(!m) return;
+    const k=String(m.id),merged=into.get(k)||{...m};
+    ['time','location','notes'].forEach(f=>{if(!merged[f]&&c[f]) merged[f]=c[f];});
+    if(c.selfPA) merged.selfPA=true;
+    into.set(k,merged);
+    copies.set(k,[...(copies.get(k)||[]),c.id]);
+  });
+  const hidden=new Set([].concat(...copies.values()));
+  return{shown:gigs.filter(g=>!hidden.has(g.id)).map(g=>into.get(String(g.id))||g),copies};
 }
 const STATUSES=["confirmed","hold","cancelled"];
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -648,7 +682,62 @@ function scheduleEndTime(t){
   return end.replace(/:00(?=\s?(AM|PM))/i,'').trim();
 }
 
-// One file input covers "Photos" and "Files" — the browser/OS picker
+// ── Start time + show length ────────────────────────────────────────────
+// A gig's time stays one piece of text ("7:00–11:00 PM"), so calendar sync,
+// reminders and older gigs keep working. These read it into minutes after
+// midnight and write it back in the same style.
+const USUAL_TIME_KEY='pmtf_usual_time';
+function parseSetTime(t){
+  const none={start:null,length:null};
+  const parts=String(t||'').split(/[–—-]/).map(x=>x.trim());
+  if(!t||parts.length>2) return none;
+  const read=parts.map(x=>x.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i));
+  if(read.some(m=>!m)) return none;
+  const marker=read[read.length-1][3];
+  const minutes=read.map(m=>{
+    let h=+m[1]; const min=+(m[2]||0), half=m[3]||marker;
+    if(min>59) return null;
+    if(half){ if(h<1||h>12) return null; h=h%12+(/pm/i.test(half)?12:0); }
+    else if(h<13||h>23||!m[2]) return null; // "7-10" alone could be either half of the day
+    return h*60+min;
+  });
+  if(minutes.some(v=>v===null)) return none;
+  const length=minutes.length===2?(minutes[1]-minutes[0]+1440)%1440:0;
+  return {start:minutes[0],length:length||null};
+}
+function clockText(min){
+  const m=min%1440, h=Math.floor(m/60);
+  return (h%12||12)+':'+String(m%60).padStart(2,'0')+' '+(h<12?'AM':'PM');
+}
+function formatSetTime(start,length){
+  if(start===null) return '';
+  if(!length) return clockText(start);
+  const end=start+length;
+  const sameHalf=end<1440&&Math.floor(start/720)===Math.floor(end/720);
+  return (sameHalf?clockText(start).slice(0,-3):clockText(start))+'–'+clockText(end);
+}
+function lengthLabel(min){
+  if(min%60===0) return min/60+(min===60?' hour':' hours');
+  return (min<60?'':Math.floor(min/60)+' hr ')+(min%60)+' min';
+}
+function loadUsualTime(){
+  try{
+    const u=JSON.parse(localStorage.getItem(USUAL_TIME_KEY));
+    if(u&&Number.isInteger(u.start)) return u;
+  }catch(err){}
+  return null;
+}
+// What someone types on the number pad: 7, 730, 1030, 7:30 or 1930.
+function parseTypedTime(text){
+  const t=String(text||'').trim();
+  const m=t.match(/^(\d{1,2}):(\d{2})$/)||t.match(/^(\d{1,2})(\d{2})$/)||t.match(/^(\d{1,2})()$/);
+  if(!m) return null;
+  const hour=+m[1], minute=+(m[2]||0);
+  return hour>=1&&hour<=23&&minute<=59?{hour,minute}:null;
+}
+const hourMinute=min=>clockText(min).slice(0,-3);
+
+// One file input covers "Photos" and "Files\" — the browser/OS picker
 // already offers both sources for the same <input type=file>. What we do
 // with the result depends on what got picked:
 //  - an image: downscale before storing as a data URL. A straight-from-
@@ -2440,18 +2529,60 @@ async function trySharePhotoFile(src,name){
 }
 
 function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
-  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:'',selfPA:false,notes:''};
+  // A new gig starts with the time and length of the last one added here.
+  const [usual]=useState(()=>loadUsualTime());
+  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:!gig?.id&&usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
   const [form,setForm]=useState(gig||blank);
+  // The time the form opened with: the gig's own, or the usual one for a new gig.
+  const [opened]=useState(()=>({text:form.time||'',...parseSetTime(form.time)}));
+  const [typed,setTyped]=useState(()=>opened.start===null?'':hourMinute(opened.start));
+  const [half,setHalf]=useState(()=>opened.start!==null&&opened.start<720?'AM':'PM');
+  const halfTapped=useRef(false);
+  const [checked,setChecked]=useState(false); // only complain once typing has stopped
+  const [tried,setTried]=useState(false); // Add/Save pressed with something missing
+  const missing={date:!form.date&&'Pick a date.',venue:!String(form.venue||'').trim()&&'Add a venue name.'};
+  const [length,setLength]=useState(()=>opened.start!==null?opened.length:(usual?usual.length:240));
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const isNew=!gig?.id;
-  // AM/PM append instead of replace so a range like "7-10" + tap PM becomes
-  // "7-10 PM" — matches the existing convention (both here and in the
-  // reminder Cloud Function) of reading the AM/PM marker off the end of the
-  // string and applying it to the whole time/range.
-  const timeTrimmed=(form.time||'').trim();
-  const isAM=/AM\s*$/i.test(timeTrimmed);
-  const isPM=/PM\s*$/i.test(timeTrimmed);
-  const setAmPm=suffix=>set('time',(timeTrimmed.replace(/\s*(AM|PM)\s*$/i,'').trim()+' '+suffix).trim());
+  // form.time is only rewritten when the time or length is actually changed,
+  // so wording the number pad can't type ("TBD", "7-10") is left as it was.
+  const read=parseTypedTime(typed);
+  const invalid=typed.trim()!==''&&!read;
+  // 13 and up is a 24-hour time, so it can only be the afternoon or evening.
+  const halfFor=(r,chosen)=>r&&r.hour>12?'PM':chosen;
+  const startFor=(r,chosen)=>!r?null:r.hour>12?r.hour*60+r.minute:(r.hour%12+(chosen==='PM'?12:0))*60+r.minute;
+  const start=startFor(read,half);
+  const timeFor=(min,len)=>min===opened.start&&len===opened.length?opened.text:formatSetTime(min,len);
+  const typeTime=value=>{
+    const text=value.replace(/[^\d:]/g,'').slice(0,5);
+    // A new gig assumes PM for a freshly typed time, unless AM was tapped.
+    const chosen=!gig?.id&&!halfTapped.current?'PM':half;
+    setTyped(text);setHalf(chosen);setChecked(false);
+    const r=parseTypedTime(text);
+    if(r) set('time',timeFor(startFor(r,chosen),length));
+    // Emptied: no time, except that wording we couldn't read stays put.
+    else if(!text) set('time',opened.start===null?opened.text:'');
+  };
+  const tidyTime=()=>{
+    setChecked(true);
+    if(read){setHalf(halfFor(read,half));setTyped(hourMinute(start));}
+  };
+  const flipHalf=()=>{
+    const next=halfFor(read,half)==='PM'?'AM':'PM';
+    halfTapped.current=true;setHalf(next);
+    if(!read) return;
+    const hour=read.hour>12?read.hour-12:read.hour;
+    setTyped(hour+':'+String(read.minute).padStart(2,'0'));
+    set('time',timeFor(startFor({hour,minute:read.minute},next),length));
+  };
+  const pickLength=min=>{setLength(min);if(start!==null)set('time',timeFor(start,min));};
+  const lengths=[60,120,180,240,300,360,420,480];
+  if(length&&!lengths.includes(length)) lengths.push(length);
+  lengths.sort((x,y)=>x-y);
+  const showError=checked&&invalid;
+  const timeNote=showError?'That isn\'t a time. Try 730.'
+    :start!==null?clockText(start)+(length?', ends at '+clockText(start+length):'')
+    :!typed&&form.time?'Saved as “'+form.time+'”. Type a time to replace it.':'';
   return e('div',{className:'overlay',onClick:onClose},
     e('div',{className:'modal',onClick:ev=>ev.stopPropagation()},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'1rem'}},
@@ -2465,19 +2596,29 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         'This gig comes from the band\'s shared Google Calendar. Date, venue, location and set time can only be changed with Google Calendar connected (Settings → Calendar). Notes, type, status and the PA switch save either way.'
       ),
       [['date','Date','date'],['venue','Venue name','text'],['location','Location','text']].map(([k,lbl,tp])=>
-        e('div',{key:k},e('label',null,lbl),e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value)}))
+        e('div',{key:k},e('label',null,lbl),
+          e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value),'data-field':k,'aria-label':lbl,
+            'aria-invalid':!!(tried&&missing[k]),style:tried&&missing[k]?{borderColor:'#dc2626'}:undefined}),
+          tried&&missing[k]&&e('div',{role:'alert',className:'field-note',style:{fontSize:12,color:'#dc2626',marginTop:4}},missing[k]))
       ),
       e('div',{key:'time'},
-        e('label',null,'Set time'),
-        e('div',{style:{display:'flex',gap:6}},
-          e('input',{type:'text',value:form.time||'',onChange:ev=>set('time',ev.target.value),style:{flex:1}}),
-          e('button',{type:'button',onClick:()=>setAmPm('AM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isAM?'var(--t-mid,#1D9E75)':'#fff',color:isAM?'var(--t-mid-text,#fff)':'#374151',borderColor:isAM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'AM'),
-          e('button',{type:'button',onClick:()=>setAmPm('PM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isPM?'var(--t-mid,#1D9E75)':'#fff',color:isPM?'var(--t-mid-text,#fff)':'#374151',borderColor:isPM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'PM')
-        )
+        e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}},
+          e('div',{style:{minWidth:0}},e('label',null,'Start time'),
+            e('div',{style:{display:'flex',gap:6}},
+              e('input',{type:'text',inputMode:'numeric',autoComplete:'off','aria-label':'Start time','aria-invalid':showError,
+                value:typed,placeholder:'e.g. 730',
+                onChange:ev=>typeTime(ev.target.value),onBlur:tidyTime,
+                // Select what's there, so typing replaces it.
+                onFocus:ev=>{const box=ev.target;setTimeout(()=>box.setSelectionRange(0,box.value.length),0);},
+                style:{flex:1,minWidth:0,...(showError?{borderColor:'#dc2626'}:{})}}),
+              e('button',{type:'button','aria-label':'AM or PM',onClick:flipHalf,
+                style:{padding:'0 10px',fontSize:13,fontWeight:700,flexShrink:0}},halfFor(read,half)))),
+          e('div',{style:{minWidth:0}},e('label',null,'Length'),
+            e('select',{'aria-label':'Length',value:length||'',onChange:ev=>pickLength(ev.target.value?+ev.target.value:null)},
+              e('option',{value:''},'No end time'),
+              lengths.map(m=>e('option',{key:m,value:m},lengthLabel(m)))))
+        ),
+        timeNote&&e('div',{className:'time-note',style:{fontSize:12,color:showError?'#dc2626':'#6b7280',marginTop:6}},timeNote)
       ),
       e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginTop:12}},
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
@@ -2504,7 +2645,18 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
       e('div',{style:{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'1.25rem'}},
         !isNew&&e('button',{onClick:()=>onDelete(gig.id),style:{marginRight:'auto',color:'#b91c1c',borderColor:'#fca5a5'}},'Delete'),
         e('button',{onClick:onClose},'Cancel'),
-        e('button',{onClick:()=>{if(form.date&&form.venue)onSave({...form,id:gig?.id||Date.now()})},
+        e('button',{onClick:ev=>{
+          const first=missing.date?'date':missing.venue?'venue':null;
+          if(first||invalid){
+            setTried(true);setChecked(true);
+            // The box may be above the part of the form on screen.
+            const box=ev.target.closest('.modal').querySelector(first?'[data-field='+first+']':'[aria-label="Start time"]');
+            box.scrollIntoView({block:'center'});
+            return;
+          }
+          if(isNew&&start!==null){try{localStorage.setItem(USUAL_TIME_KEY,JSON.stringify({start,length}));}catch(err){}}
+          onSave({...form,id:gig?.id||Date.now()});
+        },
           style:{background:'var(--t-mid,#1D9E75)',color:'var(--t-mid-text,#fff)',border:'none',fontWeight:500}},isNew?'Add gig':'Save changes')
       )
     )
@@ -4550,6 +4702,17 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // of chosen list ids, remembered for every gig until changed. Kept with the lists themselves, so it is per band and syncs.
   const [gigDayLists,setGigDayLists]=useState(()=>{try{const s=localStorage.getItem(lsKey('gigday_lists'));const v=s?JSON.parse(s):null;return Array.isArray(v)?v:null;}catch{return null;}});
   const [mileageLog,setMileageLog]=useState(()=>{try{const s=localStorage.getItem(lsUserKey('mileage'));return s?JSON.parse(s):[];}catch{return [];}});
+  // The ids Google Calendar held at the last sync, so an app copy can be told apart from the calendar's own entry.
+  const [calIds,setCalIds]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem(lsKey('cal_ids'))||'[]'));}catch{return new Set();}});
+  useEffect(()=>{try{localStorage.setItem(lsKey('cal_ids'),JSON.stringify([...calIds]));}catch{}},[calIds]);
+  const {shown:shownGigs,copies:doubleCopies}=useMemo(()=>combineDoubles(gigs,calIds),[gigs,calIds]);
+  // Removes the hidden copies for good, once the show they were folded into is edited or deleted; otherwise they would reappear.
+  const dropCopies=id=>{
+    const ids=doubleCopies.get(String(id));
+    if(!ids) return;
+    ids.forEach(c=>{const{id:_i,...body}=gigs.find(x=>x.id===c)||{};bc('gigs').doc(String(c)).set({...body,...trashStamp()},{merge:true}).catch(reportWriteError('delete this gig'));});
+    setGigs(p=>p.filter(x=>!ids.includes(x.id)));
+  };
   const [unpaidGigIds,setUnpaidGigIds]=useState(()=>{try{const s=localStorage.getItem(lsKey('unpaid_gigs'));return s?JSON.parse(s):[];}catch{return [];}});
   // Tonight's gig reads Unpaid on Gig Day (with Mark paid) but is not on the unpaid list yet. paidGigIds are the gigs marked paid.
   // trackFrom is the first day we started tracking: only gigs from then on are flagged unpaid on their own (history is left alone).
@@ -4961,10 +5124,18 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   useEffect(()=>{
     if(!unpaidReady)return;
     if(!unpaidTrackFrom){setUnpaidTrackFrom(todayStr);return;}
-    const need=gigs.filter(g=>g.date>=unpaidTrackFrom&&g.date<todayStr&&g.status!=='cancelled'&&g.status!=='hold'&&!g.deletedAt
+    const need=shownGigs.filter(g=>g.date>=unpaidTrackFrom&&g.date<todayStr&&g.status!=='cancelled'&&g.status!=='hold'&&!g.deletedAt
       &&!unpaidGigIds.includes(g.id)&&!paidGigIds.includes(g.id)).map(g=>g.id);
     if(need.length) setUnpaidGigIds(p=>[...new Set([...p,...need])]);
-  },[unpaidReady,unpaidTrackFrom,gigs,unpaidGigIds,paidGigIds,todayStr]);
+  },[unpaidReady,unpaidTrackFrom,shownGigs,unpaidGigIds,paidGigIds,todayStr]);
+  useEffect(()=>{
+    const move=[];
+    doubleCopies.forEach((ids,k)=>{
+      const keep=shownGigs.find(g=>String(g.id)===k);
+      if(keep&&!unpaidGigIds.includes(keep.id)&&!paidGigIds.includes(keep.id)&&ids.some(i=>unpaidGigIds.includes(i))) move.push(keep.id);
+    });
+    if(move.length) setUnpaidGigIds(p=>[...new Set([...p,...move])]);
+  },[doubleCopies,shownGigs,unpaidGigIds,paidGigIds]);
   // Offline = the phone says it has no connection, OR the server has not answered for a few seconds (a bar of signal that carries
   // nothing). The second part watches whether one small document is coming from the server or only from the phone's saved copy;
   // that costs nothing extra (it is a document the app already reads, and the "from the saved copy" flag is not a read).
@@ -5129,7 +5300,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       setGigs(prev=>{
         let next=prev;
         if(removedIds.size) next=next.filter(g=>!(removedIds.has(String(g.id))&&!g.fromCalendar));
-        const localCalKeys=new Set(next.filter(g=>g.fromCalendar).map(dedupeKey));
+        const localCal=next.filter(g=>g.fromCalendar);
         const byId=new Map(next.map(g=>[String(g.id),g]));
         remoteGigs.forEach(rg=>{
           const existing=byId.get(String(rg.id));
@@ -5146,7 +5317,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
               byId.set(String(rg.id),{...existing,notes:rg.notes,type:rg.type,status:rg.status,selfPA:rg.selfPA});
             }
           }
-          else if(!localCalKeys.has(dedupeKey(rg))) byId.set(String(rg.id),rg);
+          else if(!localCal.some(cg=>dedupeKey(cg)===dedupeKey(rg)&&startsAgree(cg.time,rg.time))) byId.set(String(rg.id),rg);
         });
         return Array.from(byId.values());
       });
@@ -5353,7 +5524,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     }
   };
   const closeModal=()=>setModal(null);
-  const openAdd=(prefillDate)=>setModal({mode:'add',prefillDate});
+  // The header button hands over its tap event, which is not a date: left in, the
+  // date box looks empty but isn't, and saving such a gig fails part-way.
+  const openAdd=(prefillDate)=>setModal({mode:'add',prefillDate:typeof prefillDate==='string'?prefillDate:''});
   const openEdit=g=>setModal({mode:'edit',gig:g});
   // ── Google Sign-In (OAuth) for writing gigs to the shared calendar ──────
   // Uses a full-page redirect rather than a popup: popups can't hand control
@@ -5468,7 +5641,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // the next sync. Refuse it outright instead of pretending it saved.
   const CALENDAR_OWNED_FIELDS=[['date','date'],['venue','venue name'],['location','location'],['time','set time']];
   const saveGig=async g=>{
-    const before=gigs.find(x=>x.id===g.id);
+    const before=shownGigs.find(x=>x.id===g.id);
     if(!googleAccessToken&&g.fromCalendar&&before){
       const changed=CALENDAR_OWNED_FIELDS.filter(([f])=>String(before[f]??'')!==String(g[f]??''));
       if(changed.length){
@@ -5506,6 +5679,11 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     // everywhere instantly instead of waiting on the next calendar sync.
     const{id:_gid,...gigBody}=g;
     bc('gigs').doc(String(g.id)).set(gigBody).catch(reportWriteError('save this gig'));
+    if(before) dropCopies(g.id);
+    if(googleAccessToken&&g.fromCalendar) setCalIds(p=>p.size?new Set([...p,String(g.id)]):p);
+    // Your own additions and edits aren't news to you.
+    markGigSeen(g);
+    setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
     closeModal();
   };
   const deleteGig=async id=>{
@@ -5524,6 +5702,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         return;
       }
     }
+    dropCopies(id);
     setGigs(p=>p.filter(x=>x.id!==id));
     {const{id:_i,...body}=target||{};bc('gigs').doc(String(id)).set({...body,...trashStamp()},{merge:true}).catch(reportWriteError('delete this gig'));}
     closeModal();
@@ -5624,7 +5803,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         // otherwise never get filtered out above, and every matching date would
         // show the same gig twice forever.
         const dedupeKey=g=>g.date+'|'+(g.venue||'').trim().toLowerCase();
-        const calKeys=new Set(calGigs.map(dedupeKey));
+        const calMatch=g=>calGigs.find(cg=>dedupeKey(cg)===dedupeKey(g)&&startsAgree(cg.time,g.time));
+        setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
           // Calendar gets superseded right here by its calendar-sourced
@@ -5632,11 +5812,10 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           // local one — otherwise-identical gig, brand new id. Remap any
           // unpaid mark onto that new id so it isn't silently lost the next
           // time the app opens and this sync runs again.
-          const calByKey=new Map(calGigs.map(g=>[dedupeKey(g),g]));
           const idRemap=new Map();
           prev.forEach(g=>{
-            if(!g.fromCalendar&&calKeys.has(dedupeKey(g))){
-              const matched=calByKey.get(dedupeKey(g));
+            if(!g.fromCalendar){
+              const matched=calMatch(g);
               if(matched) idRemap.set(g.id,matched.id);
             }
           });
@@ -5655,7 +5834,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
             if(!existing)return cg;
             return{...cg,notes:existing.notes,type:existing.type,status:existing.status,selfPA:existing.selfPA};
           });
-          return [...prev.filter(g=>!g.fromCalendar&&!calKeys.has(dedupeKey(g))),...mergedCalGigs];
+          return [...prev.filter(g=>!g.fromCalendar&&!calMatch(g)),...mergedCalGigs];
         });
         setLastSynced(new Date().toLocaleTimeString());
       } else if(!silent){
@@ -5809,21 +5988,21 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   };
   // ────────────────────────────────────────────────────────────────────────
 
-  const todaysGigs=gigs.filter(g=>g.date===todayStr&&g.status!=='cancelled');
-  const gigAfterToday=[...gigs].filter(g=>g.date>todayStr&&g.status!=='cancelled').sort((a,b)=>a.date>b.date?1:-1)[0];
+  const todaysGigs=shownGigs.filter(g=>g.date===todayStr&&g.status!=='cancelled');
+  const gigAfterToday=[...shownGigs].filter(g=>g.date>todayStr&&g.status!=='cancelled').sort((a,b)=>a.date>b.date?1:-1)[0];
   // Unpaid means flagged unpaid, or a gig on today's date that has not been marked paid (shown that way on Gig Day).
-  const isUnpaidNow=id=>unpaidGigIds.includes(id)||(!paidGigIds.includes(id)&&gigs.some(g=>g.id===id&&g.date===todayStr&&g.status!=='cancelled'));
+  const isUnpaidNow=id=>unpaidGigIds.includes(id)||(!paidGigIds.includes(id)&&shownGigs.some(g=>g.id===id&&g.date===todayStr&&g.status!=='cancelled'));
   const markPaid=ids=>{setUnpaidGigIds(p=>p.filter(x=>!ids.includes(x)));setPaidGigIds(p=>[...new Set([...p,...ids])]);};
   const markUnpaid=ids=>{setPaidGigIds(p=>p.filter(x=>!ids.includes(x)));setUnpaidGigIds(p=>[...new Set([...p,...ids])]);};
   const toggleUnpaidGig=id=>isUnpaidNow(id)?markPaid([id]):markUnpaid([id]);
 
-  const upcomingGigsAll=gigs.filter(g=>g.date>=todayStr);
+  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr);
   // "Show past gigs" off should still surface gigs marked unpaid, even once
   // their date has passed — otherwise a gig you're tracking as unpaid just
   // vanishes the moment its date passes. Calendar and Shows each have their
   // own on/off for this now, so one tab can hide past gigs while the other
   // still shows them.
-  const listGigs=settings.showPastShows?gigs:gigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id));
+  const listGigs=settings.showPastShows?shownGigs:shownGigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id));
   const upcomingCount=upcomingGigsAll.length;
   const confirmed=upcomingGigsAll.filter(g=>g.status==='confirmed').length;
   const weddings=upcomingGigsAll.filter(g=>g.type==='wedding').length;
@@ -5831,7 +6010,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const upcoming=useMemo(()=>[...listGigs].sort((a,b)=>{
     const va=a[sort.col]||'',vb=b[sort.col]||'';
     return va<vb?-sort.dir:va>vb?sort.dir:0;
-  }),[gigs,sort,settings.showPastShows,unpaidGigIds,todayStr]);
+  }),[shownGigs,sort,settings.showPastShows,unpaidGigIds,todayStr]);
   const filteredUpcoming=useMemo(()=>{
     const q=showsSearch.trim().toLowerCase();
     if(!q)return upcoming;
@@ -5844,11 +6023,11 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   },[upcoming,showsSearch]);
 
   const chartData=useMemo(()=>MONTHS.map((m,i)=>{
-    const mg=(chartShowPast?gigs:upcomingGigsAll).filter(g=>{const d=new Date(g.date+'T12:00:00');return d.getFullYear()===chartYear&&d.getMonth()===i;});
+    const mg=(chartShowPast?shownGigs:upcomingGigsAll).filter(g=>{const d=new Date(g.date+'T12:00:00');return d.getFullYear()===chartYear&&d.getMonth()===i;});
     return{month:m,count:mg.length,weddings:mg.filter(g=>g.type==='wedding').length,private:mg.filter(g=>g.type==='private event').length,regular:mg.filter(g=>g.type==='bar'||g.type==='other').length};
-  }),[gigs,chartYear,chartShowPast,upcomingGigsAll]);
+  }),[shownGigs,chartYear,chartShowPast,upcomingGigsAll]);
 
-  const gigsByDate=useMemo(()=>{const m={};(settings.showPast?gigs:gigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id))).forEach(g=>{if(!m[g.date])m[g.date]=[];m[g.date].push(g);});return m;},[gigs,settings.showPast,unpaidGigIds,todayStr]);
+  const gigsByDate=useMemo(()=>{const m={};(settings.showPast?shownGigs:shownGigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id))).forEach(g=>{if(!m[g.date])m[g.date]=[];m[g.date].push(g);});return m;},[shownGigs,settings.showPast,unpaidGigIds,todayStr]);
   const unavailableByDate=useMemo(()=>{const m={};unavailable.forEach(u=>{if(!m[u.date])m[u.date]=[];m[u.date].push(u);});return m;},[unavailable]);
   const unavailId=date=>date+'__'+getUserId();
   const markUnavailable=(date,name)=>{
@@ -5873,10 +6052,10 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const changesComputedRef=useRef(false);
   const saveSeenGigsSnapshot=useCallback(()=>{
     try{
-      const snap=gigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''}));
+      const snap=shownGigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''}));
       localStorage.setItem(lsKey('last_seen_gigs'),JSON.stringify(snap));
     }catch{}
-  },[gigs]);
+  },[shownGigs]);
   useEffect(()=>{
     if(changesComputedRef.current)return;
     // Debounce against the initial burst of Firestore snapshot updates on
@@ -5890,12 +6069,12 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       if(!lastSeen){saveSeenGigsSnapshot();return;} // first-ever load — nothing to compare against yet
       const prevById=new Map(lastSeen.map(g=>[String(g.id),g]));
       const added=[],timeChanged=[],notesChanged=[];
-      gigs.forEach(g=>{
+      shownGigs.forEach(g=>{
         if(g.status==='cancelled')return;
         const prev=prevById.get(String(g.id));
         if(!prev){added.push(g);return;}
         if((prev.time||'')!==(g.time||''))timeChanged.push({gig:g,oldTime:prev.time||''});
-        if((prev.notes||'')!==(g.notes||'')&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
+        if((prev.notes||'').trim()!==(g.notes||'').trim()&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
       });
       if(added.length||timeChanged.length||notesChanged.length){
         setChangeSummary({added,timeChanged,notesChanged});
@@ -5903,28 +6082,33 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       }
     },1200);
     return ()=>clearTimeout(t);
-  },[gigs,saveSeenGigsSnapshot]);
+  },[shownGigs,saveSeenGigsSnapshot]);
   const dismissChangeSummary=()=>{
     saveSeenGigsSnapshot();
     setChangeSummary(null);
     setChangeExpanded(false);
     setHighlightedGigIds(new Set());
   };
+  // Notes one gig as already known on this phone, so it isn't marked as new or
+  // changed next time. Does nothing before there's a snapshot to patch: a
+  // snapshot holding one gig would mark every other one as new.
+  const markGigSeen=g=>{
+    try{
+      const lastSeen=JSON.parse(localStorage.getItem(lsKey('last_seen_gigs'))||'null');
+      if(!lastSeen) return;
+      const idx=lastSeen.findIndex(x=>String(x.id)===String(g.id));
+      const entry={id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''};
+      if(idx>=0)lastSeen[idx]=entry;else lastSeen.push(entry);
+      localStorage.setItem(lsKey('last_seen_gigs'),JSON.stringify(lastSeen));
+    }catch{}
+  };
   const openGigPopup=g=>{
     if(highlightedGigIds.has(String(g.id))){
       setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
-      // Patch just this gig into the last-seen snapshot so it stays cleared
-      // across a reload too — without this, closing the app before
-      // dismissing the whole banner re-diffs against the stale snapshot
-      // next time and puts the circle right back on a gig you already
-      // looked at.
-      try{
-        const lastSeen=JSON.parse(localStorage.getItem(lsKey('last_seen_gigs'))||'[]');
-        const idx=lastSeen.findIndex(x=>String(x.id)===String(g.id));
-        const entry={id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''};
-        if(idx>=0)lastSeen[idx]=entry;else lastSeen.push(entry);
-        localStorage.setItem(lsKey('last_seen_gigs'),JSON.stringify(lastSeen));
-      }catch{}
+      // Cleared across a reload too — without this, closing the app before
+      // dismissing the whole banner puts the circle right back on a gig you
+      // already looked at.
+      markGigSeen(g);
     }
     setGigPopup(g);
   };
@@ -6265,7 +6449,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const performBtn={background:'#1D1B17',color:'#F1EDE3',border:'1px solid #302C24',borderRadius:8,padding:'8px 12px',fontSize:12.5,fontWeight:600,cursor:'pointer'};
 
 
-  if(showSettings)return e(SettingsPage,{offlineCharts,gigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword,canManage,trashProps:{theme,canManage,bandMembers,onRestoreGig:restoreGig,googleConnected:!!googleAccessToken},bandPanelProps:{theme,band,myRole,myUid:authUser&&authUser.uid,bandMembers,invites:bandInvites,onCall:callBandAlert,onRename:renameBand,onSetCalendarId:setBandCalendarId,onSwitch:onSwitchBand,onLeaving:onLeavingBand,onLeft:onLeftBand}});
+  if(showSettings)return e(SettingsPage,{offlineCharts,gigs:shownGigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword,canManage,trashProps:{theme,canManage,bandMembers,onRestoreGig:restoreGig,googleConnected:!!googleAccessToken},bandPanelProps:{theme,band,myRole,myUid:authUser&&authUser.uid,bandMembers,invites:bandInvites,onCall:callBandAlert,onRename:renameBand,onSetCalendarId:setBandCalendarId,onSwitch:onSwitchBand,onLeaving:onLeavingBand,onLeft:onLeftBand}});
 
   const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
