@@ -107,6 +107,11 @@ Built to the plan above. Choices made along the way:
   refusal; cleans up after itself), `npm run e2e` (39 in a browser).
 
 ### Other app items to come back to (not billing)
+- [ ] **Separate show times (from the original Gig Day mock-up).** Load-in, soundcheck, downbeat and end for each show;
+      today a show has one start-to-end time.
+- [ ] **Gig Day countdown and "Leave by" (mock-up).** Drive time from home and when to leave; needs the Google Routes setup.
+- [ ] **Gig Day "Who's in" card (mock-up).** Who is playing tonight.
+- [ ] **Gig Day "Close it out" card (mock-up).** After the show: payout, your split, miles, Mark paid, log the drive home.
 - [ ] **"Tonight's set" on Gig Day (mocked up, not built; owner asked for it to go on the list).** A new card under "Getting there":
       "Choose a set" picks one of the band's set lists for that show; the card then shows its name, sets and song count, with
       "Change" and "Start the set" (opens Perform mode on the first song). Confirmed by the owner: one set per show, seen by
