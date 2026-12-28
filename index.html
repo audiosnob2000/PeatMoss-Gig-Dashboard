@@ -664,7 +664,62 @@ function scheduleEndTime(t){
   return end.replace(/:00(?=\s?(AM|PM))/i,'').trim();
 }
 
-// One file input covers "Photos" and "Files" — the browser/OS picker
+// ── Start time + show length ────────────────────────────────────────────
+// A gig's time stays one piece of text ("7:00–11:00 PM"), so calendar sync,
+// reminders and older gigs keep working. These read it into minutes after
+// midnight and write it back in the same style.
+const USUAL_TIME_KEY='pmtf_usual_time';
+function parseSetTime(t){
+  const none={start:null,length:null};
+  const parts=String(t||'').split(/[–—-]/).map(x=>x.trim());
+  if(!t||parts.length>2) return none;
+  const read=parts.map(x=>x.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i));
+  if(read.some(m=>!m)) return none;
+  const marker=read[read.length-1][3];
+  const minutes=read.map(m=>{
+    let h=+m[1]; const min=+(m[2]||0), half=m[3]||marker;
+    if(min>59) return null;
+    if(half){ if(h<1||h>12) return null; h=h%12+(/pm/i.test(half)?12:0); }
+    else if(h<13||h>23||!m[2]) return null; // "7-10" alone could be either half of the day
+    return h*60+min;
+  });
+  if(minutes.some(v=>v===null)) return none;
+  const length=minutes.length===2?(minutes[1]-minutes[0]+1440)%1440:0;
+  return {start:minutes[0],length:length||null};
+}
+function clockText(min){
+  const m=min%1440, h=Math.floor(m/60);
+  return (h%12||12)+':'+String(m%60).padStart(2,'0')+' '+(h<12?'AM':'PM');
+}
+function formatSetTime(start,length){
+  if(start===null) return '';
+  if(!length) return clockText(start);
+  const end=start+length;
+  const sameHalf=end<1440&&Math.floor(start/720)===Math.floor(end/720);
+  return (sameHalf?clockText(start).slice(0,-3):clockText(start))+'–'+clockText(end);
+}
+function lengthLabel(min){
+  if(min%60===0) return min/60+(min===60?' hour':' hours');
+  return (min<60?'':Math.floor(min/60)+' hr ')+(min%60)+' min';
+}
+function loadUsualTime(){
+  try{
+    const u=JSON.parse(localStorage.getItem(USUAL_TIME_KEY));
+    if(u&&Number.isInteger(u.start)) return u;
+  }catch(err){}
+  return null;
+}
+// What someone types on the number pad: 7, 730, 1030, 7:30 or 1930.
+function parseTypedTime(text){
+  const t=String(text||'').trim();
+  const m=t.match(/^(\d{1,2}):(\d{2})$/)||t.match(/^(\d{1,2})(\d{2})$/)||t.match(/^(\d{1,2})()$/);
+  if(!m) return null;
+  const hour=+m[1], minute=+(m[2]||0);
+  return hour>=1&&hour<=23&&minute<=59?{hour,minute}:null;
+}
+const hourMinute=min=>clockText(min).slice(0,-3);
+
+// One file input covers "Photos" and "Files\" — the browser/OS picker
 // already offers both sources for the same <input type=file>. What we do
 // with the result depends on what got picked:
 //  - an image: downscale before storing as a data URL. A straight-from-
@@ -2307,18 +2362,58 @@ async function trySharePhotoFile(src,name){
 }
 
 function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
-  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:'',selfPA:false,notes:''};
+  // A new gig starts with the time and length of the last one added here.
+  const [usual]=useState(()=>loadUsualTime());
+  const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:!gig?.id&&usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
   const [form,setForm]=useState(gig||blank);
+  // The time the form opened with: the gig's own, or the usual one for a new gig.
+  const [opened]=useState(()=>({text:form.time||'',...parseSetTime(form.time)}));
+  const [typed,setTyped]=useState(()=>opened.start===null?'':hourMinute(opened.start));
+  const [half,setHalf]=useState(()=>opened.start!==null&&opened.start<720?'AM':'PM');
+  const halfTapped=useRef(false);
+  const [checked,setChecked]=useState(false); // only complain once typing has stopped
+  const [length,setLength]=useState(()=>opened.start!==null?opened.length:(usual?usual.length:240));
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const isNew=!gig?.id;
-  // AM/PM append instead of replace so a range like "7-10" + tap PM becomes
-  // "7-10 PM" — matches the existing convention (both here and in the
-  // reminder Cloud Function) of reading the AM/PM marker off the end of the
-  // string and applying it to the whole time/range.
-  const timeTrimmed=(form.time||'').trim();
-  const isAM=/AM\s*$/i.test(timeTrimmed);
-  const isPM=/PM\s*$/i.test(timeTrimmed);
-  const setAmPm=suffix=>set('time',(timeTrimmed.replace(/\s*(AM|PM)\s*$/i,'').trim()+' '+suffix).trim());
+  // form.time is only rewritten when the time or length is actually changed,
+  // so wording the number pad can't type ("TBD", "7-10") is left as it was.
+  const read=parseTypedTime(typed);
+  const invalid=typed.trim()!==''&&!read;
+  // 13 and up is a 24-hour time, so it can only be the afternoon or evening.
+  const halfFor=(r,chosen)=>r&&r.hour>12?'PM':chosen;
+  const startFor=(r,chosen)=>!r?null:r.hour>12?r.hour*60+r.minute:(r.hour%12+(chosen==='PM'?12:0))*60+r.minute;
+  const start=startFor(read,half);
+  const timeFor=(min,len)=>min===opened.start&&len===opened.length?opened.text:formatSetTime(min,len);
+  const typeTime=value=>{
+    const text=value.replace(/[^\d:]/g,'').slice(0,5);
+    // A new gig assumes PM for a freshly typed time, unless AM was tapped.
+    const chosen=!gig?.id&&!halfTapped.current?'PM':half;
+    setTyped(text);setHalf(chosen);setChecked(false);
+    const r=parseTypedTime(text);
+    if(r) set('time',timeFor(startFor(r,chosen),length));
+    // Emptied: no time, except that wording we couldn't read stays put.
+    else if(!text) set('time',opened.start===null?opened.text:'');
+  };
+  const tidyTime=()=>{
+    setChecked(true);
+    if(read){setHalf(halfFor(read,half));setTyped(hourMinute(start));}
+  };
+  const flipHalf=()=>{
+    const next=halfFor(read,half)==='PM'?'AM':'PM';
+    halfTapped.current=true;setHalf(next);
+    if(!read) return;
+    const hour=read.hour>12?read.hour-12:read.hour;
+    setTyped(hour+':'+String(read.minute).padStart(2,'0'));
+    set('time',timeFor(startFor({hour,minute:read.minute},next),length));
+  };
+  const pickLength=min=>{setLength(min);if(start!==null)set('time',timeFor(start,min));};
+  const lengths=[60,120,180,240,300,360,420,480];
+  if(length&&!lengths.includes(length)) lengths.push(length);
+  lengths.sort((x,y)=>x-y);
+  const showError=checked&&invalid;
+  const timeNote=showError?'That isn\'t a time. Try 730.'
+    :start!==null?clockText(start)+(length?', ends at '+clockText(start+length):'')
+    :!typed&&form.time?'Saved as “'+form.time+'”. Type a time to replace it.':'';
   return e('div',{className:'overlay',onClick:onClose},
     e('div',{className:'modal',onClick:ev=>ev.stopPropagation()},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'1rem'}},
@@ -2335,16 +2430,23 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         e('div',{key:k},e('label',null,lbl),e('input',{type:tp,value:form[k]||'',onChange:ev=>set(k,ev.target.value)}))
       ),
       e('div',{key:'time'},
-        e('label',null,'Set time'),
-        e('div',{style:{display:'flex',gap:6}},
-          e('input',{type:'text',value:form.time||'',onChange:ev=>set('time',ev.target.value),style:{flex:1}}),
-          e('button',{type:'button',onClick:()=>setAmPm('AM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isAM?'var(--t-mid,#1D9E75)':'#fff',color:isAM?'var(--t-mid-text,#fff)':'#374151',borderColor:isAM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'AM'),
-          e('button',{type:'button',onClick:()=>setAmPm('PM'),
-            style:{padding:'0 12px',fontSize:12,fontWeight:600,flexShrink:0,
-              background:isPM?'var(--t-mid,#1D9E75)':'#fff',color:isPM?'var(--t-mid-text,#fff)':'#374151',borderColor:isPM?'var(--t-mid,#1D9E75)':'#d1d5db'}},'PM')
-        )
+        e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}},
+          e('div',{style:{minWidth:0}},e('label',null,'Start time'),
+            e('div',{style:{display:'flex',gap:6}},
+              e('input',{type:'text',inputMode:'numeric',autoComplete:'off','aria-label':'Start time','aria-invalid':showError,
+                value:typed,placeholder:'e.g. 730',
+                onChange:ev=>typeTime(ev.target.value),onBlur:tidyTime,
+                // Select what's there, so typing replaces it.
+                onFocus:ev=>{const box=ev.target;setTimeout(()=>box.setSelectionRange(0,box.value.length),0);},
+                style:{flex:1,minWidth:0,...(showError?{borderColor:'#dc2626'}:{})}}),
+              e('button',{type:'button','aria-label':'AM or PM',onClick:flipHalf,
+                style:{padding:'0 10px',fontSize:13,fontWeight:700,flexShrink:0}},halfFor(read,half)))),
+          e('div',{style:{minWidth:0}},e('label',null,'Length'),
+            e('select',{'aria-label':'Length',value:length||'',onChange:ev=>pickLength(ev.target.value?+ev.target.value:null)},
+              e('option',{value:''},'No end time'),
+              lengths.map(m=>e('option',{key:m,value:m},lengthLabel(m)))))
+        ),
+        timeNote&&e('div',{className:'time-note',style:{fontSize:12,color:showError?'#dc2626':'#6b7280',marginTop:6}},timeNote)
       ),
       e('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginTop:12}},
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
@@ -2371,7 +2473,12 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
       e('div',{style:{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'1.25rem'}},
         !isNew&&e('button',{onClick:()=>onDelete(gig.id),style:{marginRight:'auto',color:'#b91c1c',borderColor:'#fca5a5'}},'Delete'),
         e('button',{onClick:onClose},'Cancel'),
-        e('button',{onClick:()=>{if(form.date&&form.venue)onSave({...form,id:gig?.id||Date.now()})},
+        e('button',{onClick:()=>{
+          if(!form.date||!form.venue) return;
+          if(invalid){setChecked(true);return;}
+          if(isNew&&start!==null){try{localStorage.setItem(USUAL_TIME_KEY,JSON.stringify({start,length}));}catch(err){}}
+          onSave({...form,id:gig?.id||Date.now()});
+        },
           style:{background:'var(--t-mid,#1D9E75)',color:'var(--t-mid-text,#fff)',border:'none',fontWeight:500}},isNew?'Add gig':'Save changes')
       )
     )
