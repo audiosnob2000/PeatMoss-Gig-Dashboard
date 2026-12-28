@@ -4992,6 +4992,9 @@ function App(){
     // everywhere instantly instead of waiting on the next calendar sync.
     const{id:_gid,...gigBody}=g;
     db.collection('gigs').doc(String(g.id)).set(gigBody).catch(reportWriteError('save this gig'));
+    // Your own additions and edits aren't news to you.
+    markGigSeen(g);
+    setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
     closeModal();
   };
   const deleteGig=async id=>{
@@ -5351,7 +5354,7 @@ function App(){
         const prev=prevById.get(String(g.id));
         if(!prev){added.push(g);return;}
         if((prev.time||'')!==(g.time||''))timeChanged.push({gig:g,oldTime:prev.time||''});
-        if((prev.notes||'')!==(g.notes||'')&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
+        if((prev.notes||'').trim()!==(g.notes||'').trim()&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
       });
       if(added.length||timeChanged.length||notesChanged.length){
         setChangeSummary({added,timeChanged,notesChanged});
@@ -5366,21 +5369,26 @@ function App(){
     setChangeExpanded(false);
     setHighlightedGigIds(new Set());
   };
+  // Notes one gig as already known on this phone, so it isn't marked as new or
+  // changed next time. Does nothing before there's a snapshot to patch: a
+  // snapshot holding one gig would mark every other one as new.
+  const markGigSeen=g=>{
+    try{
+      const lastSeen=JSON.parse(localStorage.getItem('pmtf_last_seen_gigs')||'null');
+      if(!lastSeen) return;
+      const idx=lastSeen.findIndex(x=>String(x.id)===String(g.id));
+      const entry={id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''};
+      if(idx>=0)lastSeen[idx]=entry;else lastSeen.push(entry);
+      localStorage.setItem('pmtf_last_seen_gigs',JSON.stringify(lastSeen));
+    }catch{}
+  };
   const openGigPopup=g=>{
     if(highlightedGigIds.has(String(g.id))){
       setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
-      // Patch just this gig into the last-seen snapshot so it stays cleared
-      // across a reload too — without this, closing the app before
-      // dismissing the whole banner re-diffs against the stale snapshot
-      // next time and puts the circle right back on a gig you already
-      // looked at.
-      try{
-        const lastSeen=JSON.parse(localStorage.getItem('pmtf_last_seen_gigs')||'[]');
-        const idx=lastSeen.findIndex(x=>String(x.id)===String(g.id));
-        const entry={id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''};
-        if(idx>=0)lastSeen[idx]=entry;else lastSeen.push(entry);
-        localStorage.setItem('pmtf_last_seen_gigs',JSON.stringify(lastSeen));
-      }catch{}
+      // Cleared across a reload too — without this, closing the app before
+      // dismissing the whole banner puts the circle right back on a gig you
+      // already looked at.
+      markGigSeen(g);
     }
     setGigPopup(g);
   };
