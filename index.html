@@ -4704,6 +4704,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // The ids Google Calendar held at the last sync, so an app copy can be told apart from the calendar's own entry.
   const [calIds,setCalIds]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem(lsKey('cal_ids'))||'[]'));}catch{return new Set();}});
   useEffect(()=>{try{localStorage.setItem(lsKey('cal_ids'),JSON.stringify([...calIds]));}catch{}},[calIds]);
+  const [calLoaded,setCalLoaded]=useState(false);   // the calendar has answered at least once since the app opened
   const {shown:shownGigs,copies:doubleCopies}=useMemo(()=>combineDoubles(gigs,calIds),[gigs,calIds]);
   // Removes the hidden copies for good, once the show they were folded into is edited or deleted; otherwise they would reappear.
   const dropCopies=id=>{
@@ -5766,6 +5767,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         setCalSyncing(false);
         return;
       }
+      setCalLoaded(true);
       if(items.length>0){
         const calGigs=items.map(ev=>{
           const date=ev.start?.date||ev.start?.dateTime?.slice(0,10)||'';
@@ -6065,23 +6067,31 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       changesComputedRef.current=true;
       let lastSeen=null;
       try{lastSeen=JSON.parse(localStorage.getItem(lsKey('last_seen_gigs'))||'null');}catch{}
-      if(!lastSeen){saveSeenGigsSnapshot();return;} // first-ever load — nothing to compare against yet
+      if(!lastSeen){
+        // First-ever load on this device: nothing to compare against yet. Wait for the calendar before noting what's been
+        // seen, or every calendar show would look new the next time the app opens.
+        if(settings.calendarId&&!calLoaded){changesComputedRef.current=false;return;}
+        saveSeenGigsSnapshot();return;
+      }
       const prevById=new Map(lastSeen.map(g=>[String(g.id),g]));
       const added=[],timeChanged=[],notesChanged=[];
       shownGigs.forEach(g=>{
         if(g.status==='cancelled')return;
         const prev=prevById.get(String(g.id));
         if(!prev){added.push(g);return;}
-        if((prev.time||'')!==(g.time||''))timeChanged.push({gig:g,oldTime:prev.time||''});
+        if((prev.time||'').replace(/\s+/g,' ')!==(g.time||'').replace(/\s+/g,' '))timeChanged.push({gig:g,oldTime:prev.time||''});
         if((prev.notes||'').trim()!==(g.notes||'').trim()&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
       });
-      if(added.length||timeChanged.length||notesChanged.length){
+      // Most of the schedule "changing" at once isn't news: the saved list was incomplete or out of date. Start fresh quietly.
+      const flagged=new Set([...added,...timeChanged.map(c=>c.gig),...notesChanged.map(c=>c.gig)]).size;
+      if(flagged>=8&&flagged>shownGigs.length/2){saveSeenGigsSnapshot();return;}
+      if(flagged){
         setChangeSummary({added,timeChanged,notesChanged});
         setHighlightedGigIds(new Set([...added.map(g=>String(g.id)),...timeChanged.map(c=>String(c.gig.id)),...notesChanged.map(c=>String(c.gig.id))]));
       }
     },1200);
     return ()=>clearTimeout(t);
-  },[shownGigs,saveSeenGigsSnapshot]);
+  },[shownGigs,saveSeenGigsSnapshot,calLoaded,settings.calendarId]);
   const dismissChangeSummary=()=>{
     saveSeenGigsSnapshot();
     setChangeSummary(null);
