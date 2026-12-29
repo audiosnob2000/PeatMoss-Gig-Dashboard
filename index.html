@@ -620,7 +620,7 @@ function GoogleCalendarIcon({size=13}){
 
 function typeStyle(t){
   if(t==="wedding") return {bg:"#EEEDFE",color:"#534AB7"};
-  if(t==="private event")return {bg:"#FAECE7",color:"#993C1D"};
+  if(t==="private event")return {bg:"#CFEBFA",color:"#0B4F71"};
   return {bg:"#E1F5EE",color:"#085041"};
 }
 // Steps the header band-name font size down as the name gets longer, so it
@@ -1290,7 +1290,7 @@ function BandStatsModal({chartYear,setChartYear,chartType,setChartType,chartShow
                 e(Tooltip,{contentStyle:{fontSize:12,borderRadius:10}}),
                 e(Legend,{wrapperStyle:{fontSize:12,paddingTop:8}}),
                 e(Bar,{dataKey:'regular',name:'Bar / Other',stackId:'a',fill:'#1D9E75'}),
-                e(Bar,{dataKey:'private',name:'Private events',stackId:'a',fill:'#D85A30'}),
+                e(Bar,{dataKey:'private',name:'Private events',stackId:'a',fill:'#2E9BD0'}),
                 e(Bar,{dataKey:'weddings',name:'Weddings',stackId:'a',fill:'#7F77DD',radius:[4,4,0,0]})
               )
             :e(LineChart,{data:chartData,margin:{top:8,right:8,bottom:0,left:-20}},
@@ -1300,7 +1300,7 @@ function BandStatsModal({chartYear,setChartYear,chartType,setChartType,chartShow
                 e(Legend,{wrapperStyle:{fontSize:12,paddingTop:8}}),
                 e(Line,{type:'monotone',dataKey:'regular',name:'Bar / Other',stroke:'#1D9E75',strokeWidth:2,dot:{r:3},activeDot:{r:5}}),
                 e(Line,{type:'monotone',dataKey:'weddings',name:'Weddings',stroke:'#7F77DD',strokeWidth:2,dot:{r:3},activeDot:{r:5}}),
-                e(Line,{type:'monotone',dataKey:'private',name:'Private events',stroke:'#D85A30',strokeWidth:2,dot:{r:3},activeDot:{r:5}})
+                e(Line,{type:'monotone',dataKey:'private',name:'Private events',stroke:'#2E9BD0',strokeWidth:2,dot:{r:3},activeDot:{r:5}})
               )
         )
       ),
@@ -6593,6 +6593,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
             const hasgig=dg.length>0;
             const allCancelled=hasgig&&dg.every(g=>g.status==='cancelled');
             const hasWedding=dg.some(g=>g.type==='wedding');
+            const hasPrivate=dg.some(g=>g.type==='private event'&&g.status!=='cancelled');
             const hasUnpaid=dg.some(g=>unpaidGigIds.includes(g.id));
             const du=unavailableByDate[ds]||[];
             return e('div',{key:day,className:'cal-cell',onClick:()=>{
@@ -6602,10 +6603,10 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
                 else{setDayChoice({date:ds});try{setUnavailName(localStorage.getItem('pmtf_unavail_name')||'');}catch{setUnavailName('');}}
               },
               style:{minHeight:56,padding:'4px 5px',borderRadius:8,cursor:'pointer',position:'relative',
-                background:allCancelled?'#FEE2E2':hasWedding?'#EEEDFE':hasgig?'#E1F5EE':'#f9fafb',
-                border:isToday?`2px solid ${theme.mid}`:allCancelled?'1px solid #F87171':hasWedding?'1px solid #AFA9EC':hasgig?'1px solid #5DCAA5':'1px solid #e5e7eb',
+                background:allCancelled?'#FEE2E2':hasWedding?'#EEEDFE':hasPrivate?'#CFEBFA':hasgig?'#E1F5EE':'#f9fafb',
+                border:isToday?`2px solid ${theme.mid}`:allCancelled?'1px solid #F87171':hasWedding?'1px solid #AFA9EC':hasPrivate?'1px solid #2E9BD0':hasgig?'1px solid #5DCAA5':'1px solid #e5e7eb',
                 overflow:'hidden'}},
-              e('div',{className:'cal-day',style:{fontSize:12,fontWeight:isToday?500:400,color:isToday?theme.primary:allCancelled?'#B91C1C':hasWedding?'#534AB7':hasgig?'#085041':'#9ca3af'}},day),
+              e('div',{className:'cal-day',style:{fontSize:12,fontWeight:isToday?500:400,color:isToday?theme.primary:allCancelled?'#B91C1C':hasWedding?'#534AB7':hasPrivate?'#0B4F71':hasgig?'#085041':'#9ca3af'}},day),
               dg.map(g=>{
                 // Color the chip by gig type (wedding = purple, etc.) so it
                 // matches the day cell's own type-based styling above —
@@ -6625,6 +6626,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:12,color:'#6b7280',flexWrap:'wrap',gap:12}},
           e('div',{style:{display:'flex',gap:12,flexWrap:'wrap'}},
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#E1F5EE',border:'1px solid #5DCAA5',display:'inline-block'}}),' has gig'),
+            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#EEEDFE',border:'1px solid #AFA9EC',display:'inline-block'}}),' wedding'),
+            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#CFEBFA',border:'1px solid #2E9BD0',display:'inline-block'}}),' private event'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#f9fafb',border:'1px solid #e5e7eb',display:'inline-block'}}),' open'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEF3C7',border:'1px solid #FCD34D',display:'inline-block'}}),' unavailable')
