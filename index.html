@@ -176,18 +176,19 @@ function startsAgree(a,b){const x=showStart(a),y=showStart(b);return x===null||y
 // One show typed in twice (once in the app, once straight into Google Calendar, with slightly different names) is shown once.
 // Only for display: nothing is removed from the database here. The Google Calendar entry is the one kept. An app copy is folded
 // into it when both are on the same date, one name contains the other (whole words), and their start times don't disagree.
+// A copy that was linked to its Google entry (calId, see followCalendar) stays with it even after the entry is moved or renamed.
+function isSameShow(g,c){
+  const words=x=>' '+String(x.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+  const a=words(c),b=words(g);
+  return g.date===c.date&&!!a.trim()&&!!b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
+}
 function combineDoubles(gigs,calIds){
   const onCal=g=>calIds.size?calIds.has(String(g.id)):!!g.fromCalendar;
-  const words=g=>' '+String(g.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
   const main=gigs.filter(onCal);
   const into=new Map(),copies=new Map();
   gigs.forEach(c=>{
     if(onCal(c)) return;
-    const a=words(c);
-    const m=a.trim()&&main.find(g=>{
-      const b=words(g);
-      return g.date===c.date&&b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
-    });
+    const m=(c.calId&&main.find(g=>String(g.id)===String(c.calId)))||main.find(g=>isSameShow(g,c));
     if(!m) return;
     const k=String(m.id),merged=into.get(k)||{...m};
     ['time','location','notes'].forEach(f=>{if(!merged[f]&&c[f]) merged[f]=c[f];});
@@ -4256,6 +4257,9 @@ function App(){
   const songFileInputRef=useRef(null);
   const replaceSongFileInputRef=useRef(null);
   const firestoreGigIdsRef=useRef(new Set());
+  const savedGigsRef=useRef(null);          // the band's saved gigs as last loaded; null until then
+  const goneFromCalendarRef=useRef(new Set());   // shows Google no longer has: their saved copies are not shown
+  const syncRef=useRef(null);
   // Guards the checklist Firestore write-effect from firing on mount, before
   // the sync effect below has had a chance to read (or migrate) this
   // device's existing data — otherwise an empty/stale local value could
@@ -4635,6 +4639,9 @@ function App(){
     const prevRemoteIds=firestoreGigIdsRef.current;
     const unsub=db.collection('gigs').onSnapshot(snap=>{
       const remoteGigs=snap.docs.map(d=>({id:d.id,...d.data()}));
+      const firstLoad=!savedGigsRef.current;
+      savedGigsRef.current=remoteGigs;
+      if(firstLoad&&syncRef.current) syncRef.current(true);   // the sync at startup ran before these were here to compare
       const remoteIds=new Set(remoteGigs.map(g=>String(g.id)));
       const removedIds=new Set([...prevRemoteIds].filter(id=>!remoteIds.has(id)));
       prevRemoteIds.clear();
@@ -4645,6 +4652,7 @@ function App(){
         const localCal=next.filter(g=>g.fromCalendar);
         const byId=new Map(next.map(g=>[String(g.id),g]));
         remoteGigs.forEach(rg=>{
+          if(rg.fromCalendar&&goneFromCalendarRef.current.has(String(rg.id))) return;
           const existing=byId.get(String(rg.id));
           if(existing){
             if(!existing.fromCalendar){
@@ -5125,12 +5133,60 @@ function App(){
     closeModal();
   };
 
+  // Keeps the band's saved copies in step with Google Calendar, which owns a show's date, time, name and place. The reminders
+  // are sent from the saved copies, so a stale one would remind people of the old date.
+  //  - moved or changed in Google: the saved copy is changed to match.
+  //  - deleted in Google: the saved copy is removed, but only when Google itself lists the event as cancelled. Just missing
+  //    is not enough (the band may have switched to another calendar).
+  //  - a show also typed into the app is linked to its Google entry (calId), so it follows it from then on.
+  const followCalendar=async(saved,calGigs,listed,base)=>{
+    const quiet=p=>p.catch(()=>{});   // housekeeping: the next sync tries again
+    const byId=new Map(calGigs.map(g=>[String(g.id),g]));
+    const eventId=g=>g.fromCalendar?String(g.id):g.calId?String(g.calId):null;
+    const missing=[];
+    saved.forEach(g=>{
+      const ref=db.collection('gigs').doc(String(g.id)),ev=eventId(g);
+      if(!ev){
+        const same=calGigs.filter(c=>isSameShow(c,g));
+        if(same.length===1) quiet(ref.update({calId:String(same[0].id)}));
+        return;
+      }
+      const cal=byId.get(ev);
+      if(!cal){ if(!listed.has(ev)) missing.push(g); return; }
+      const change={};
+      if(cal.date!==g.date) change.date=cal.date;
+      if(cal.time&&(!g.time||!startsAgree(cal.time,g.time))) change.time=cal.time;
+      if(g.fromCalendar){
+        if(cal.venue!==g.venue) change.venue=cal.venue;
+        if(cal.location&&cal.location!==g.location) change.location=cal.location;
+      }
+      if(Object.keys(change).length) quiet(ref.update(change));
+    });
+    if(!missing.length) return;
+    try{
+      const cancelled=new Set();
+      let page='';
+      do{
+        const res=await fetch(base+'&showDeleted=true'+(page?'&pageToken='+encodeURIComponent(page):''));
+        if(!res.ok) return;
+        const data=await res.json();
+        (data.items||[]).forEach(ev=>{if(ev.status==='cancelled') cancelled.add(String(ev.id));});
+        page=data.nextPageToken||'';
+      }while(page);
+      const remove=missing.filter(g=>cancelled.has(eventId(g)));
+      if(!remove.length) return;
+      const ids=new Set(remove.map(g=>String(g.id)));
+      setGigs(p=>p.filter(x=>!ids.has(String(x.id))));
+      remove.forEach(g=>quiet(db.collection('gigs').doc(String(g.id)).delete()));
+    }catch{}
+  };
   const syncFromGoogleCalendar=async(silent=false)=>{
     if(!settings.calendarId){
       if(!silent)alert('Add your Google Calendar ID in Settings → Calendar first.');
       return;
     }
     setCalSyncing(true);
+    const savedBefore=savedGigsRef.current;   // taken before asking Google: a show saved after this may be missing from its answer
     try{
       const {start,end}=calendarSyncRange(new Date());
       const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(settings.calendarId)}/events?key=${GOOGLE_API_KEY}&timeMin=${start}&timeMax=${end}&singleEvents=true&orderBy=startTime&maxResults=100`;
@@ -5155,7 +5211,8 @@ function App(){
         return;
       }
       setCalLoaded(true);
-      if(items.length>0){
+      if(!items.length&&!silent) alert('No events found on that calendar for this year.');
+      {
         const calGigs=items.map(ev=>{
           const date=ev.start?.date||ev.start?.dateTime?.slice(0,10)||'';
           if(!date) return null;
@@ -5166,17 +5223,12 @@ function App(){
           // in the app might not have a location filled in yet.
           const isAppManaged=(ev.description||'').includes('[PMTF_GIG]');
           if(!ev.location&&!isAppManaged) return null;
-          // Prefer the time stored in the description tag — every gig is
-          // written as an all-day event, so it has no real clock time to
-          // derive here; only fall back to deriving from dateTime for
-          // genuinely external events we didn't tag ourselves.
+          // The app writes every gig as an all-day event with its time in the description tag. A real clock time on the
+          // event was therefore set in Google, later than the tag, so it wins; otherwise the tag is used.
+          const clock=d=>d?new Date(d).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
+          const ts=clock(ev.start?.dateTime),te=clock(ev.end?.dateTime);
           const timeTag=(ev.description||'').match(/Time:\s*([^·]+)/);
-          let time=timeTag?timeTag[1].trim():'';
-          if(!time){
-            const ts=ev.start?.dateTime?new Date(ev.start.dateTime).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
-            const te=ev.end?.dateTime?new Date(ev.end.dateTime).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
-            time=ts&&te?`${ts}–${te}`:ts;
-          }
+          const time=ts?(te?`${ts}–${te}`:ts):timeTag?timeTag[1].trim():'';
           const venue=ev.summary||'Untitled';
           const selfPA=(ev.description||'').includes('PA: Self');
           // Notes is written last and takes everything after it as-is, since
@@ -5192,6 +5244,10 @@ function App(){
         // show the same gig twice forever.
         const dedupeKey=g=>g.date+'|'+(g.venue||'').trim().toLowerCase();
         const calMatch=g=>calGigs.find(cg=>dedupeKey(cg)===dedupeKey(g)&&startsAgree(cg.time,g.time));
+        const listed=new Set(items.map(ev=>String(ev.id)));
+        const gone=(savedBefore||[]).filter(g=>g.fromCalendar&&!listed.has(String(g.id))&&g.date>=start.slice(0,10)&&g.date<end.slice(0,10));
+        goneFromCalendarRef.current=new Set(gone.map(g=>String(g.id)));
+        if(savedBefore) followCalendar(savedBefore,calGigs,listed,base);
         setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
@@ -5225,14 +5281,14 @@ function App(){
           return [...prev.filter(g=>!g.fromCalendar&&!calMatch(g)),...mergedCalGigs];
         });
         setLastSynced(new Date().toLocaleTimeString());
-      } else if(!silent){
-        alert('No events found on that calendar for this year.');
       }
     }catch(err){
       if(!silent)alert('Could not sync calendar. Check your connection and try again.');
     }
     setCalSyncing(false);
   };
+
+  syncRef.current=syncFromGoogleCalendar;
 
   // Automatically sync from the band's calendar every time the app opens,
   // so gigs someone else added show up without needing to tap Sync manually.
