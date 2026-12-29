@@ -721,7 +721,8 @@ test('writes a member makes in the app are all accepted by the rules: shared cha
   const bandSongs = (await db.collection(`bands/${id}/songs`).get()).docs.map(d => d.data());
   assert.deepEqual(bandSongs.map(x => x.name), ['Wagon Wheel']);                      // shared: in the band
   assert.equal(bandSongs[0].uid, miaUid);
-  const lib = (await db.collection(`users/${miaUid}/charts`).get()).docs.map(d => d.data());
+  let lib = [];     // the screen shows a new chart a moment before the server has it
+  for (let i = 0; i < 20; i++) { lib = (await db.collection(`users/${miaUid}/charts`).get()).docs.map(d => d.data()); if (lib.length) break; await new Promise(r => setTimeout(r, 250)); }
   assert.deepEqual(lib.map(x => x.name), ['Secret Tune']);                            // private: in her own library, nowhere in the band
   await shot(mia, '12_private_chart_added');
 
