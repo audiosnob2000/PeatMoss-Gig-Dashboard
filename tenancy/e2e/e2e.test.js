@@ -74,7 +74,7 @@ async function joinWithCode(p, code) {
 }
 const inApp = p => p.page.getByRole('button', { name: '+ Add gig' }).waitFor({ timeout: 15000 });
 async function openBandSettings(p) {
-  await p.page.getByText('⚙️', { exact: true }).click();
+  await p.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await p.page.getByText('Members & invites', { exact: true }).first().click();
 }
 async function closeSettings(p) { await p.page.getByRole('button', { name: /Back/ }).click(); await inApp(p); }
@@ -114,7 +114,7 @@ test('a reload keeps you signed in and in the same band', async () => {
   await startBand(olive, 'Peat Test');
   await olive.page.reload();
   await inApp(olive);
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Peat Test').first().waitFor();
   noProblems();
 });
@@ -214,7 +214,7 @@ test('two bands never mix: switching bands shows only that band\'s gigs, and swi
   await tab(olive, 'Shows');
   await olive.page.getByText('Band One Venue').first().waitFor();
 
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Members & invites', { exact: true }).first().click();
   await olive.page.getByRole('button', { name: /Switch band/ }).click();
   // Only a person's first band gets free time, so someone running two bands has their own plan.
@@ -228,7 +228,7 @@ test('two bands never mix: switching bands shows only that band\'s gigs, and swi
   assert.equal(await olive.page.getByText('Band One Venue').count(), 0);       // nothing from the other band
   await shot(olive, '07_second_band_empty');
 
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Members & invites', { exact: true }).first().click();
   await olive.page.getByRole('button', { name: /Switch band/ }).click();
   await olive.page.getByRole('button', { name: /Band One/ }).click();
@@ -386,7 +386,7 @@ test('the plan screen and Settings link to the legal pages next to where people 
   await mia.page.getByRole('link', { name: 'Privacy Policy' }).waitFor();
   await db.doc(`bands/${id}/members/${miaUid}`).update({ covered: true });
   await inApp(mia);
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Account', { exact: true }).click();
   await mia.page.getByRole('link', { name: 'Terms of Service' }).waitFor();
   noProblems();
@@ -398,7 +398,7 @@ test('Delete my account: needs DELETE typed, then erases the person, their solo 
   const uid = await uidOf('olive@example.com');
   const bandId = await bandIdOf('Solo Band');
   await db.doc(`users/${uid}/mileageTrips/t1`).set({ miles: 5 });
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Account', { exact: true }).click();
   await olive.page.getByRole('button', { name: 'Delete my account' }).click();
   await olive.page.getByText(/cancels your subscription right away/).waitFor();
@@ -421,7 +421,7 @@ test('Delete my account: needs DELETE typed, then erases the person, their solo 
 
 test('Delete my account: an owner whose band has other members is told to hand it over, and nothing is deleted', async () => {
   const { olive, id, oliveUid, miaUid } = await twoPeople();
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Account', { exact: true }).click();
   await olive.page.getByRole('button', { name: 'Delete my account' }).click();
   await olive.page.getByLabel('Type DELETE to confirm').fill('DELETE');
@@ -552,7 +552,7 @@ test('Gig Day: choose which checklists show, remembered across reloads, changeab
 test('a second band gets no free time: its owner meets the subscribe screen straight away, and the first band is untouched', async () => {
   const olive = await person('olive@example.com');
   await signUp(olive); await startBand(olive, 'Band One');
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Members & invites', { exact: true }).first().click();
   await olive.page.getByRole('button', { name: /Switch band/ }).click();
   await olive.page.getByRole('button', { name: 'Start a band' }).click();
@@ -571,7 +571,7 @@ test('a second band gets no free time: its owner meets the subscribe screen stra
 
 test('Settings shows Manage billing only for someone with a subscription record', async () => {
   const { mia, miaUid } = await twoPeople();
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Account', { exact: true }).click();
   await mia.page.getByText(/Signed in as/).first().waitFor();
   assert.equal(await mia.page.getByRole('button', { name: 'Manage billing' }).count(), 0);
@@ -604,7 +604,7 @@ test('promoting a member to admin gives them invite codes and the band name, but
 
 test('a member cannot edit the band: stage plot is read-only for them', async () => {
   const { mia } = await twoPeople();
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Stage plot', { exact: true }).click();
   await mia.page.getByText(/An owner or admin can add one/).waitFor();
   noProblems();
@@ -638,7 +638,7 @@ test('leaving a band: you land on the join/start screen, and the band no longer 
 test('signing out returns to the sign-in screen and a different person starts clean', async () => {
   const { olive, id } = await twoPeople();
   await db.doc(`bands/${id}/gigs/g1`).set({ venue: 'Private To Band', date: inDays(7), type: 'gig', status: 'confirmed' });
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Account', { exact: true }).click();
   await olive.page.getByRole('button', { name: /sign out/i }).first().click();
   await olive.page.getByRole('button', { name: /create account|sign in/i }).first().waitFor();
@@ -693,7 +693,7 @@ async function cutover() {
   await olive.page.getByText('Stage plot', { exact: true }).click();
   await olive.page.locator('input[value="https://example.com/plot.png"]').first().waitFor();
   // mileage: each person sees only their own trips, in the old unit of "miles"
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Mileage', { exact: true }).first().click();
   await mia.page.getByText('41.0 mi', { exact: false }).first().waitFor();                 // her trip only (Olive's 17 would make 58)
   assert.equal(await mia.page.getByText('58.0', { exact: false }).count(), 0);
@@ -726,7 +726,7 @@ test('writes a member makes in the app are all accepted by the rules: shared cha
   assert.deepEqual(lib.map(x => x.name), ['Secret Tune']);                            // private: in her own library, nowhere in the band
   await shot(mia, '12_private_chart_added');
 
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Mileage', { exact: true }).first().click();
   await mia.page.getByText('＋ Add trip manually').click();
   await mia.page.locator('input[type=number]').first().fill('24.5');
@@ -742,14 +742,14 @@ test('writes a member makes in the app are all accepted by the rules: shared cha
 });
 
 async function addTrip(p, miles) {
-  await p.page.getByText('⚙️', { exact: true }).click();
+  await p.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await p.page.getByText('Mileage', { exact: true }).first().click();
   await p.page.getByText('＋ Add trip manually').click();
   await p.page.locator('input[type=number]').first().fill(String(miles));
   await p.page.getByRole('button', { name: /^Save/ }).first().click();
 }
 async function mileageShows(p, text) {
-  await p.page.getByText('⚙️', { exact: true }).click();
+  await p.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await p.page.getByText('Mileage', { exact: true }).first().click();
   await p.page.getByText(text, { exact: false }).first().waitFor();
 }
@@ -761,7 +761,7 @@ test('mileage follows the person: one total across two bands', async () => {
   await olive.page.getByText('30.0 mi', { exact: false }).first().waitFor();
   await olive.page.getByRole('button', { name: /Back/ }).click(); await inApp(olive);
 
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.getByText('Members & invites', { exact: true }).first().click();
   await olive.page.getByRole('button', { name: /Switch band/ }).click();
   // Only a person's first band gets free time, so someone running two bands has their own plan.
@@ -826,7 +826,7 @@ test('library: a private chart follows you into another band and survives leavin
   assert.equal(await olive.page.getByText('🔒 My charts').count(), 0);
 
   // Mia leaves; the band keeps its copy, Mia keeps her original and finds it in her next band
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Members & invites', { exact: true }).first().click();
   await mia.page.getByRole('button', { name: 'Leave this band' }).click();
   await mia.page.getByText('Join or start a band').waitFor();
@@ -970,7 +970,7 @@ test('offline charts: set-list charts are saved on the phone by themselves, the 
   await mia.page.waitForTimeout(1500);
   assert.equal(await savedFiles(), 2, 'only the set list\'s charts were saved ahead of time');
   // 2. the Settings button saves the rest
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Charts for offline', { exact: true }).click();
   await mia.page.getByText('2 of 3 charts are on this phone.').waitFor();
   await mia.page.getByRole('button', { name: 'Save all charts on this phone' }).click();
@@ -1061,7 +1061,7 @@ test('unpaid: the next time the app is open, past gigs still unmarked are flagge
 
 test('settings: the sections are grouped under The Band, Tools and You, with About on its own, and each still opens', async () => {
   const { olive } = await twoPeople();
-  await olive.page.getByText('⚙️', { exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await olive.page.locator('.set-card').first().waitFor();
   const groups = await olive.page.evaluate(() => [...document.querySelectorAll('.set-card')].map(card => ({
     label: (card.previousElementSibling && card.previousElementSibling.matches('div:not(.set-card)') ? card.previousElementSibling.textContent : ''),
@@ -1113,7 +1113,7 @@ test('trash: a deleted chart moves to Recently deleted and can be restored by an
   await tab(olive, 'Charts/Sets');
   assert.equal(await olive.page.getByText('Trash Me').count(), 0);                        // hidden from everyone else live too
 
-  await mia.page.getByText('⚙️', { exact: true }).click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Recently deleted', { exact: true }).click();
   const row = mia.page.locator(`[data-trash="songs:trashme"]`);
   await row.getByText(/Chart · deleted by Mia · 30 days left/).waitFor();
@@ -1359,7 +1359,7 @@ test('Maps default: "Yes, track" starts tracking and opens the default app on th
   await mia.ctx.grantPermissions(['geolocation']);
   await mia.ctx.setGeolocation({ latitude: 40.9465, longitude: -73.0693 });
   await mia.page.getByText('Calendar ›').click();                     // Gig Day has no gear: go to the calendar first
-  await mia.page.getByText('⚙️').first().click();
+  await mia.page.getByRole('button', { name: 'Settings', exact: true }).click();
   await mia.page.getByText('Maps app', { exact: true }).click();
   await mia.page.getByRole('button', { name: 'Apple Maps', exact: true }).click();
   await mia.page.reload();
