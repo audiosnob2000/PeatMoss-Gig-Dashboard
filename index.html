@@ -199,7 +199,9 @@ function combineDoubles(gigs,calIds){
   const hidden=new Set([].concat(...copies.values()));
   return{shown:gigs.filter(g=>!hidden.has(g.id)).map(g=>into.get(String(g.id))||g),copies};
 }
-const STATUSES=["confirmed","hold","cancelled"];
+// "Cancelled" used to be a third choice; a gig that is off is now simply deleted. Gigs marked that way before still show in red
+// and are left out of counts, reminders and the schedule.
+const STATUSES=["confirmed","hold"];
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const FULL_MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
 const DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -982,7 +984,7 @@ function SwipeableGigRow({g,bg,border,tc,onOpen,onDelete,onMap,mapsApp,pastUnpai
     onOpen();
   };
   return e('div',{style:{position:'relative',overflow:'hidden',borderBottom:border}},
-    e('div',{onClick:()=>{if(window.confirm('Delete "'+g.venue+'"?'))onDelete(g.id);},
+    e('div',{onClick:()=>{if(window.confirm('Delete "'+g.venue+'"? You can restore it from Settings › Recently deleted for 30 days.'))onDelete(g.id);},
       style:{position:'absolute',top:0,right:0,bottom:0,width:SWIPE_DELETE_WIDTH,background:'#DC2626',color:'#fff',display:'flex',alignItems:'center',justifyContent:'center',fontSize:12,fontWeight:600,cursor:'pointer'}},'Delete'),
     e('div',{
       onPointerDown,onPointerMove,onPointerUp,onPointerCancel:onPointerUp,onClick:onRowClick,
@@ -2492,7 +2494,7 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
           e('div',{key:k},e('label',null,lbl),
             e('select',{value:form[k],onChange:ev=>set(k,ev.target.value)},
-              opts.map(o=>e('option',{key:o,value:o},o.charAt(0).toUpperCase()+o.slice(1)))
+              (k==='status'&&form[k]==='cancelled'?[...opts,'cancelled']:opts).map(o=>e('option',{key:o,value:o},o.charAt(0).toUpperCase()+o.slice(1)))
             )
           )
         )
@@ -2987,7 +2989,62 @@ function CustomColorSwatch({selected,customColor,onPick}){
   );
 }
 
-function SettingsPage({gigs,setGigs,settings,setSettings,onClose,theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar,onAutoScrolled,syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp,onSignIn,onSignOut,onSendReset,onChangePassword}){
+// Recently deleted: a deleted show, set or chart is moved out of its own collection into this one, where anyone in the band can
+// put it back for 30 days. Moved rather than marked, so a phone still running an older copy of the app sees it as gone too.
+const TRASH_DAYS=30;
+const trashDoc=(kind,id)=>db.collection('recentlyDeleted').doc(kind+'_'+id);
+function moveToTrash(kind,id,item,by){
+  const from=db.collection(kind).doc(String(id));
+  if(!item) return from.delete();
+  const{id:_i,...body}=item;
+  const batch=db.batch();
+  batch.set(trashDoc(kind,id),{kind,itemId:String(id),item:JSON.parse(JSON.stringify(body)),deletedAt:Date.now(),
+    deletedBy:by||getUserId(),deletedByName:by?'':((auth.currentUser&&auth.currentUser.email)||'')});
+  batch.delete(from);
+  return batch.commit();
+}
+const trashFailed=()=>alert('Could not delete — check your connection and try again.');
+function TrashPanel({theme,onRestoreGig,googleConnected}){
+  const [rows,setRows]=useState(null);
+  const [failed,setFailed]=useState(false);
+  const [busy,setBusy]=useState('');
+  const me=getUserId(),DAY=86400000;
+  useEffect(()=>db.collection('recentlyDeleted').where('deletedAt','>',Date.now()-TRASH_DAYS*DAY).onSnapshot(
+    snap=>setRows(snap.docs.map(d=>({id:d.id,...d.data()}))),()=>setFailed(true)),[]);
+  const kinds={gigs:'Show',songs:'Chart',setlists:'Set'};
+  // A private chart is only its owner's business, deleted or not.
+  const list=(rows||[]).filter(r=>r.kind!=='songs'||r.item.shared||r.item.deviceId===me).sort((a,b)=>b.deletedAt-a.deletedAt);
+  const titleOf=r=>r.kind==='gigs'?(r.item.venue||'Show')+(r.item.date?' · '+friendlyDate(r.item.date):''):(r.item.name||'Untitled');
+  const who=r=>r.deletedBy==='google'?'in Google Calendar':r.deletedBy===me?'by you':'by '+(r.deletedByName||'someone');
+  const run=(key,promise)=>{setBusy(key);promise.catch(()=>alert('That did not work — check your connection and try again.')).finally(()=>setBusy(''));};
+  const restore=r=>{
+    if(r.kind==='gigs') return onRestoreGig(r);
+    const batch=db.batch();
+    // restoredAt keeps the server from announcing an old set as a new one.
+    batch.set(db.collection(r.kind).doc(r.itemId),r.kind==='setlists'?{...r.item,restoredAt:Date.now()}:r.item);
+    batch.delete(trashDoc(r.kind,r.itemId));
+    return batch.commit();
+  };
+  const small={fontSize:12,padding:'5px 10px',borderRadius:8,border:'1px solid #d1d5db',background:'#fff',cursor:'pointer'};
+  const note=t=>e('div',{style:{padding:'14px',fontSize:13,color:'#6b7280',lineHeight:1.5}},t);
+  if(failed) return note('Could not load this. Close the app, open it again and try once more.');
+  if(!rows) return note('Loading…');
+  if(!list.length) return note('Nothing here. Shows, sets and charts that get deleted wait here for 30 days, so a mistake can be undone.');
+  return e('div',null,list.map(r=>{
+    const left=Math.max(1,TRASH_DAYS-Math.floor((Date.now()-r.deletedAt)/DAY));
+    return e('div',{key:r.id,'data-trash':r.id,style:{padding:'10px 14px',borderBottom:'1px solid #f3f4f6'}},
+      e('div',{style:{display:'flex',justifyContent:'space-between',gap:8,alignItems:'center'}},
+        e('div',{style:{minWidth:0}},
+          e('div',{style:{fontSize:14,color:'#111827',overflow:'hidden',textOverflow:'ellipsis'}},titleOf(r)),
+          e('div',{style:{fontSize:11,color:'#6b7280',overflowWrap:'anywhere'}},kinds[r.kind]+' · deleted '+who(r)+' · '+left+' day'+(left===1?'':'s')+' left')),
+        e('div',{style:{display:'flex',gap:6,flexShrink:0}},
+          e('button',{style:{...small,background:theme.primary,color:theme.headerText||'#fff',borderColor:theme.primary},disabled:!!busy,onClick:()=>run(r.id,restore(r))},'Restore'),
+          e('button',{style:{...small,color:'#b91c1c',borderColor:'#fecaca'},disabled:!!busy,
+            onClick:()=>{if(window.confirm('Erase "'+titleOf(r)+'" for good? This can\'t be undone.'))run(r.id,trashDoc(r.kind,r.itemId).delete());}},'Erase'))),
+      r.kind==='gigs'&&e('div',{style:{fontSize:11,color:'#6b7280',marginTop:4}},googleConnected?'Restoring puts it back on the band’s Google Calendar too.':'Restoring brings it back in the app only. To put it on Google Calendar, connect it under Calendar connection first.'));
+  }));
+}
+function SettingsPage({onRestoreGig,gigs,setGigs,settings,setSettings,onClose,theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar,onAutoScrolled,syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp,onSignIn,onSignOut,onSendReset,onChangePassword}){
   const googleCalendarRowRef=useRef(null);
   const [showBandStatsModal,setShowBandStatsModal]=useState(false);
   // Metronome: per-device, same reasoning as mileage/checklist — a saved
@@ -3228,6 +3285,9 @@ function SettingsPage({gigs,setGigs,settings,setSettings,onClose,theme,mileageLo
               calSyncing?'Syncing…':'🔄 Sync')
           }),
           googleAuthError&&e('div',{style:{padding:'0 14px 12px',fontSize:12,color:'#b91c1c'}},googleAuthError)
+        ),
+        e(Section,{icon:'🗑️',iconBg:'#F3F4F6',title:'Recently deleted',summary:'Restore for 30 days',isOpen:openSections.has('trash'),onToggle:()=>toggleSection('trash')},
+          e(TrashPanel,{theme,onRestoreGig,googleConnected:!!googleAccessToken})
         )
       ),
       e(SettingsGroup,{title:'Tools'},
@@ -3943,12 +4003,12 @@ function App(){
   useEffect(()=>{try{localStorage.setItem('pmtf_cal_ids',JSON.stringify([...calIds]));}catch{}},[calIds]);
   const [calLoaded,setCalLoaded]=useState(false);   // the calendar has answered at least once since the app opened
   const {shown:shownGigs,copies:doubleCopies}=useMemo(()=>combineDoubles(gigs,calIds),[gigs,calIds]);
-  // Removes the hidden copies for good, once the show they were folded into is edited or deleted; otherwise they would reappear.
+  // Moves the hidden copies to Recently deleted, once the show they were folded into is edited or deleted; otherwise they would reappear.
   const dropCopies=id=>{
     const ids=doubleCopies.get(String(id));
     if(!ids) return;
+    ids.forEach(c=>moveToTrash('gigs',c,gigs.find(x=>x.id===c)).catch(trashFailed));
     setGigs(p=>p.filter(x=>!ids.includes(x.id)));
-    ids.forEach(c=>db.collection('gigs').doc(String(c)).delete().catch(reportWriteError('delete this gig')));
   };
   const [unpaidGigIds,setUnpaidGigIds]=useState(()=>{try{const s=localStorage.getItem('pmtf_unpaid_gigs');return s?JSON.parse(s):[];}catch{return [];}});
   // Gigs the person has said are paid. Tonight's gig is shown as unpaid on Gig Day until it is marked paid, and a gig that
@@ -4260,6 +4320,7 @@ function App(){
   const savedGigsRef=useRef(null);          // the band's saved gigs as last loaded; null until then
   const goneFromCalendarRef=useRef(new Set());   // shows Google no longer has: their saved copies are not shown
   const syncRef=useRef(null);
+  const deletedIdsRef=useRef(new Set());   // shows deleted since the app opened: a calendar answer already on its way must not save them again
   // Guards the checklist Firestore write-effect from firing on mount, before
   // the sync effect below has had a chance to read (or migrate) this
   // device's existing data — otherwise an empty/stale local value could
@@ -4628,6 +4689,12 @@ function App(){
         .sort((a,b)=>a.name.localeCompare(b.name)));
     },onDbError);
     return unsub;
+  },[authUser]);
+  // Clears out what has been in Recently deleted for more than 30 days.
+  useEffect(()=>{
+    if(!authUser) return;
+    db.collection('recentlyDeleted').where('deletedAt','<=',Date.now()-TRASH_DAYS*86400000).get()
+      .then(snap=>snap.docs.forEach(d=>d.ref.delete().catch(()=>{}))).catch(()=>{});
   },[authUser]);
   // Live-sync gigs from Firestore so every device sees gigs added on any
   // other device instantly, whether or not that device is signed into
@@ -5127,16 +5194,41 @@ function App(){
         return;
       }
     }
+    deletedIdsRef.current.add(String(id));
     dropCopies(id);
     setGigs(p=>p.filter(x=>x.id!==id));
-    db.collection('gigs').doc(String(id)).delete().catch(reportWriteError('delete this gig'));
+    moveToTrash('gigs',id,target).catch(trashFailed);
     closeModal();
+  };
+
+  // Restoring a deleted show does what saving a new one does: if I'm signed in to Google it goes back on the band's calendar
+  // too, under the new id Google gives it.
+  const restoreGig=async r=>{
+    const{calId:_c,...fields}=r.item;
+    let gig={...fields,id:r.itemId,fromCalendar:false};
+    if(googleAccessToken){
+      const token=await currentGoogleToken();
+      if(!token){
+        alert(noTokenReason(token,'this was restored in the app only','save the show again to put it back on the calendar'));
+      }else{
+        const result=await writeGigToCalendar('POST',gig,null,token);
+        if(result.ok) gig={...gig,id:result.id,fromCalendar:true};
+        else alert('Could not put this back on Google Calendar, so it was restored in the app only.\n\nReason: '+result.error);
+      }
+    }
+    const{id,...body}=gig;
+    deletedIdsRef.current.delete(String(id));
+    if(gig.fromCalendar) setCalIds(p=>p.size?new Set([...p,String(id)]):p);
+    const batch=db.batch();
+    batch.set(db.collection('gigs').doc(String(id)),body);
+    batch.delete(trashDoc('gigs',r.itemId));
+    await batch.commit();
   };
 
   // Keeps the band's saved copies in step with Google Calendar, which owns a show's date, time, name and place. The reminders
   // are sent from the saved copies, so a stale one would remind people of the old date.
   //  - moved or changed in Google: the saved copy is changed to match.
-  //  - deleted in Google: the saved copy is removed, but only when Google itself lists the event as cancelled. Just missing
+  //  - deleted in Google: the saved copy moves to Recently deleted, but only when Google itself lists the event as cancelled. Just missing
   //    is not enough (the band may have switched to another calendar).
   //  - a show also typed into the app is linked to its Google entry (calId), so it follows it from then on.
   const followCalendar=async(saved,calGigs,listed,base)=>{
@@ -5176,9 +5268,32 @@ function App(){
       const remove=missing.filter(g=>cancelled.has(eventId(g)));
       if(!remove.length) return;
       const ids=new Set(remove.map(g=>String(g.id)));
+      ids.forEach(x=>deletedIdsRef.current.add(x));
       setGigs(p=>p.filter(x=>!ids.has(String(x.id))));
-      remove.forEach(g=>quiet(db.collection('gigs').doc(String(g.id)).delete()));
+      remove.forEach(g=>quiet(moveToTrash('gigs',g.id,g,'google')));
     }catch{}
+  };
+  // Reminders are sent from the band's saved gigs, so an upcoming show that was only ever typed into Google Calendar gets a
+  // saved copy here. Never overwrites one that exists (someone may have just added notes), and skips a show that an app
+  // copy already stands for, so nobody is reminded twice.
+  const saveCalendarGigs=async calGigs=>{
+    const saved=savedGigsRef.current;
+    if(!saved) return;
+    const have=new Set(saved.map(g=>String(g.id)));
+    const covered=new Set();
+    saved.filter(g=>!g.fromCalendar).forEach(g=>{
+      if(g.calId){covered.add(String(g.calId));return;}
+      const same=calGigs.filter(c=>isSameShow(c,g));
+      if(same.length===1) covered.add(String(same[0].id));
+    });
+    const need=calGigs.filter(c=>c.date>=todayStr&&!have.has(String(c.id))&&!covered.has(String(c.id))&&!deletedIdsRef.current.has(String(c.id)));
+    for(let i=0;i<need.length;i+=100){
+      const part=need.slice(i,i+100),refs=part.map(c=>db.collection('gigs').doc(String(c.id)));
+      await db.runTransaction(async tx=>{
+        const found=await Promise.all(refs.map(r=>tx.get(r)));
+        found.forEach((snap,j)=>{if(!snap.exists){const{id:_i,...body}=part[j];tx.set(refs[j],body);}});
+      }).catch(()=>{});   // housekeeping: the next sync tries again
+    }
   };
   const syncFromGoogleCalendar=async(silent=false)=>{
     if(!settings.calendarId){
@@ -5247,7 +5362,7 @@ function App(){
         const listed=new Set(items.map(ev=>String(ev.id)));
         const gone=(savedBefore||[]).filter(g=>g.fromCalendar&&!listed.has(String(g.id))&&g.date>=start.slice(0,10)&&g.date<end.slice(0,10));
         goneFromCalendarRef.current=new Set(gone.map(g=>String(g.id)));
-        if(savedBefore) followCalendar(savedBefore,calGigs,listed,base);
+        if(savedBefore){followCalendar(savedBefore,calGigs,listed,base);saveCalendarGigs(calGigs);}
         setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
@@ -5440,7 +5555,7 @@ function App(){
   const markUnpaid=ids=>{setPaidGigIds(p=>p.filter(x=>!ids.includes(x)));setUnpaidGigIds(p=>[...new Set([...p,...ids])]);};
   const toggleUnpaidGig=id=>isUnpaidNow(id)?markPaid([id]):markUnpaid([id]);
 
-  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr);
+  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr&&g.status!=='cancelled');
   // "Show past gigs" off should still surface gigs marked unpaid, even once
   // their date has passed — otherwise a gig you're tracking as unpaid just
   // vanishes the moment its date passes. Calendar and Shows each have their
@@ -5714,7 +5829,7 @@ function App(){
     resetSetlistForm();
   };
   const deleteSetlist=id=>{
-    db.collection('setlists').doc(id).delete().catch(()=>alert('Could not delete — check your connection and try again.'));
+    moveToTrash('setlists',id,setlists.find(x=>x.id===id)).catch(trashFailed);
     setViewingSetlist(null);setEditingSetlistId(null);setReplacingSetlistId(null);setViewingChartSetlist(null);
   };
   const openChartBuilderForEdit=sl=>{
@@ -5826,7 +5941,7 @@ function App(){
     resetSongForm();
   };
   const deleteSong=id=>{
-    db.collection('songs').doc(id).delete().catch(()=>alert('Could not delete — check your connection and try again.'));
+    moveToTrash('songs',id,songs.find(x=>x.id===id)).catch(trashFailed);
     setViewingSong(null);setEditingSongId(null);setReplacingSongId(null);
   };
   // Rotation is stored per-song (not per-device) since it's fixing an
@@ -5907,7 +6022,7 @@ function App(){
   // isn't coming, there is nothing useful behind this.
   if(accessDenied)return e(SignInGate,{authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,theme});
 
-  if(showSettings)return e(SettingsPage,{gigs:shownGigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword});
+  if(showSettings)return e(SettingsPage,{onRestoreGig:restoreGig,gigs:shownGigs,setGigs,settings,setSettings,onClose:()=>setShowSettings(false),theme,mileageLog,setMileageLog,googleAccessToken,signInWithGoogle,signOutGoogle,googleAuthError,pushToken,pushEnabling,pushError,enablePushNotifications,disablePushNotifications,autoScrollToCalendar:settingsAutoScroll,onAutoScrolled:()=>setSettingsAutoScroll(false),syncFromGoogleCalendar,calSyncing,lastSynced,unpaidGigIds,chartYear,setChartYear,chartType,setChartType,chartShowPast,setChartShowPast,chartData,authUser,authBusy,authError,onSignUp:signUpWithEmail,onSignIn:signInWithEmail,onSignOut:signOutOfAccount,onSendReset:sendPasswordReset,onChangePassword:changePassword});
 
   const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
@@ -6040,7 +6155,7 @@ function App(){
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#E1F5EE',border:'1px solid #5DCAA5',display:'inline-block'}}),' has gig'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#EEEDFE',border:'1px solid #AFA9EC',display:'inline-block'}}),' wedding'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#CFEBFA',border:'1px solid #2E9BD0',display:'inline-block'}}),' private event'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
+            shownGigs.some(g=>g.status==='cancelled')&&e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#f9fafb',border:'1px solid #e5e7eb',display:'inline-block'}}),' open'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEF3C7',border:'1px solid #FCD34D',display:'inline-block'}}),' unavailable')
           ),
@@ -6071,7 +6186,7 @@ function App(){
         (()=>{
           // The list can also hold earlier gigs (flagged unpaid, or all past shows when that is switched on), so count only the
           // ones that are really upcoming and show the earlier ones separately.
-          const nUp=filteredUpcoming.filter(g=>g.date>=todayStr).length,nPast=filteredUpcoming.length-nUp;
+          const nUp=filteredUpcoming.filter(g=>g.date>=todayStr&&g.status!=='cancelled').length,nPast=filteredUpcoming.filter(g=>g.date<todayStr).length;
           return e('div',{style:{marginTop:10,fontSize:13,color:'#6b7280'}},nUp+' upcoming gig'+(nUp!==1?'s':'')+(nPast?' · '+nPast+' earlier':''));
         })()
       ),
@@ -6166,7 +6281,7 @@ function App(){
                 )
               ),
               !songSelectMode&&e('button',{onClick:()=>startEditSong(sg),style:{fontSize:12,padding:'5px 12px',flexShrink:0}},'Edit'),
-              !songSelectMode&&e('button',{onClick:()=>{if(window.confirm('Remove "'+sg.name+'"?'))deleteSong(sg.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
+              !songSelectMode&&e('button',{onClick:()=>{if(window.confirm('Remove "'+sg.name+'"? You can restore it from Settings › Recently deleted for 30 days.'))deleteSong(sg.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
             );
           })
         ),
@@ -6287,7 +6402,7 @@ function App(){
                     e('div',{style:{fontSize:11,color:'#9ca3af'}},chartsSetlistSummary(sl))
                   ),
                   e('button',{onClick:()=>openChartBuilderForEdit(sl),style:{fontSize:12,padding:'5px 12px',flexShrink:0}},'Edit'),
-                  e('button',{onClick:()=>{if(window.confirm('Remove "'+sl.name+'"?'))deleteSetlist(sl.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
+                  e('button',{onClick:()=>{if(window.confirm('Remove "'+sl.name+'"? You can restore it from Settings › Recently deleted for 30 days.'))deleteSetlist(sl.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
                 );
               }
               if(editingSetlistId===sl.id){
@@ -6329,7 +6444,7 @@ function App(){
                   e('div',{style:{fontSize:11,color:'#9ca3af'}},({image:'Photo',html:'HTML file',link:'Link',file:'File',text:'Text'}[sl.type]||'Text')+' · updated '+formatSetlistDate(sl.updatedAt))
                 ),
                 e('button',{onClick:()=>startEditSetlist(sl),style:{fontSize:12,padding:'5px 12px',flexShrink:0}},'Edit'),
-                e('button',{onClick:()=>{if(window.confirm('Remove "'+sl.name+'"?'))deleteSetlist(sl.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
+                e('button',{onClick:()=>{if(window.confirm('Remove "'+sl.name+'"? You can restore it from Settings › Recently deleted for 30 days.'))deleteSetlist(sl.id);},style:{border:'none',background:'none',color:'#d1d5db',fontSize:16,cursor:'pointer',padding:'0 4px',flexShrink:0}},'×')
               );
             })
           ),
@@ -6833,7 +6948,7 @@ function App(){
             )
           ),
           e('div',{style:{textAlign:'center',paddingTop:8,borderTop:'1px solid #e5e7eb'}},
-            e('span',{onClick:()=>{if(window.confirm('Delete "'+gigPopup.venue+'"?')){const id=gigPopup.id;setGigPopup(null);deleteGig(id);}},
+            e('span',{onClick:()=>{if(window.confirm('Delete "'+gigPopup.venue+'"? You can restore it from Settings › Recently deleted for 30 days.')){const id=gigPopup.id;setGigPopup(null);deleteGig(id);}},
               style:{fontSize:12.5,fontWeight:600,color:'#B91C1C',cursor:'pointer'}},'Delete gig')
           ),
           e('button',{onClick:()=>{const d=gigPopup.date;setGigPopup(null);openAdd(d);},
