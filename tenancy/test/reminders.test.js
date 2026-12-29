@@ -200,3 +200,17 @@ test('the callable module loads with the reminder functions registered', () => {
   const m = require('../functions/index.js');
   assert.ok(m.sendGigReminders && m.notifyOnNewSetlist);
 });
+
+test('a show saved twice (typed in the app and on Google Calendar) reminds once, keeping the app copy\'s time and "doing sound"', async () => {
+  await band('b', 'Band', 'America/New_York', { u: {} });
+  await phone('b', 'tok', 'u', { reminder1: '1h', reminder2: 'off', selfPaReminderEnabled: true, selfPaReminderTime: '3h', selfPaReminderTarget: 'reminder1' });
+  await gig('b', 'ev1', { fromCalendar: true, time: '' });
+  await gig('b', 'app1', { calId: 'ev1', selfPA: true });
+  const m = fakeMessaging();
+  await R.runGigReminders(db, m, new Date(utc(2027, 1, 15, 22).getTime() + 60000));      // three hours before 8 PM
+  assert.equal(m.sent.length, 1); assert.match(m.sent[0].notification.body, /starts in 3 hours/);
+  await db.doc('bands/b/gigs/ev1').delete();                                             // only the app copy left: it still reminds
+  const m2 = fakeMessaging();
+  await R.runGigReminders(db, m2, new Date(utc(2027, 1, 15, 22).getTime() + 60000));
+  assert.equal(m2.sent.length, 1);
+});

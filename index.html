@@ -195,7 +195,9 @@ function combineDoubles(gigs,calIds){
   const hidden=new Set([].concat(...copies.values()));
   return{shown:gigs.filter(g=>!hidden.has(g.id)).map(g=>into.get(String(g.id))||g),copies};
 }
-const STATUSES=["confirmed","hold","cancelled"];
+// "Cancelled" used to be a third choice; a gig that is off is now simply deleted. Gigs marked that way before still show in red
+// and are left out of counts, reminders and the schedule.
+const STATUSES=["confirmed","hold"];
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const FULL_MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
 const DAYS=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -2625,7 +2627,7 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
         [['type','Gig type',TYPES],['status','Status',STATUSES]].map(([k,lbl,opts])=>
           e('div',{key:k},e('label',null,lbl),
             e('select',{value:form[k],onChange:ev=>set(k,ev.target.value)},
-              opts.map(o=>e('option',{key:o,value:o},o.charAt(0).toUpperCase()+o.slice(1)))
+              (k==='status'&&form[k]==='cancelled'?[...opts,'cancelled']:opts).map(o=>e('option',{key:o,value:o},o.charAt(0).toUpperCase()+o.slice(1)))
             )
           )
         )
@@ -5024,6 +5026,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const savedGigsRef=useRef(null);          // the band's saved gigs as last loaded; null until then
   const goneFromCalendarRef=useRef(new Set());   // shows Google no longer has: their saved copies are not shown
   const syncRef=useRef(null);
+  const deletedIdsRef=useRef(new Set());   // shows deleted since the app opened: a calendar answer already on its way must not save them again
   // Guards the checklist Firestore write-effect from firing on mount, before
   // the sync effect below has had a chance to read (or migrate) this
   // device's existing data — otherwise an empty/stale local value could
@@ -5770,6 +5773,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         return;
       }
     }
+    deletedIdsRef.current.add(String(id));
     dropCopies(id);
     setGigs(p=>p.filter(x=>x.id!==id));
     {const{id:_i,...body}=target||{};bc('gigs').doc(String(id)).set({...body,...trashStamp()},{merge:true}).catch(reportWriteError('delete this gig'));}
@@ -5846,9 +5850,32 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       const remove=missing.filter(g=>cancelled.has(eventId(g)));
       if(!remove.length) return;
       const ids=new Set(remove.map(g=>String(g.id)));
+      ids.forEach(x=>deletedIdsRef.current.add(x));
       setGigs(p=>p.filter(x=>!ids.has(String(x.id))));
       remove.forEach(g=>quiet(bc('gigs').doc(String(g.id)).update({deletedAt:Date.now(),deletedBy:'google'})));
     }catch{}
+  };
+  // Reminders are sent from the band's saved gigs, so an upcoming show that was only ever typed into Google Calendar gets a
+  // saved copy here. Never overwrites one that exists (someone may have just added notes), and skips a show that an app
+  // copy already stands for, so nobody is reminded twice.
+  const saveCalendarGigs=async calGigs=>{
+    const saved=savedGigsRef.current;
+    if(!saved) return;
+    const have=new Set(saved.map(g=>String(g.id)));
+    const covered=new Set();
+    saved.filter(g=>!g.fromCalendar).forEach(g=>{
+      if(g.calId){covered.add(String(g.calId));return;}
+      const same=calGigs.filter(c=>isSameShow(c,g));
+      if(same.length===1) covered.add(String(same[0].id));
+    });
+    const need=calGigs.filter(c=>c.date>=todayStr&&!have.has(String(c.id))&&!covered.has(String(c.id))&&!deletedIdsRef.current.has(String(c.id)));
+    for(let i=0;i<need.length;i+=100){
+      const part=need.slice(i,i+100),refs=part.map(c=>bc('gigs').doc(String(c.id)));
+      await db.runTransaction(async tx=>{
+        const found=await Promise.all(refs.map(r=>tx.get(r)));
+        found.forEach((snap,j)=>{if(!snap.exists){const{id:_i,...body}=part[j];tx.set(refs[j],body);}});
+      }).catch(()=>{});   // housekeeping: the next sync tries again
+    }
   };
   const syncFromGoogleCalendar=async(silent=false)=>{
     if(!settings.calendarId){
@@ -5920,7 +5947,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         const listed=new Set(items.map(ev=>String(ev.id)));
         const gone=(savedBefore||[]).filter(g=>g.fromCalendar&&!listed.has(String(g.id))&&g.date>=start.slice(0,10)&&g.date<end.slice(0,10));
         goneFromCalendarRef.current=new Set(gone.map(g=>String(g.id)));
-        if(savedBefore) followCalendar(savedBefore,calGigs,listed,base);
+        if(savedBefore){followCalendar(savedBefore,calGigs,listed,base);saveCalendarGigs(calGigs);}
         setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
@@ -6113,7 +6140,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const markUnpaid=ids=>{setPaidGigIds(p=>p.filter(x=>!ids.includes(x)));setUnpaidGigIds(p=>[...new Set([...p,...ids])]);};
   const toggleUnpaidGig=id=>isUnpaidNow(id)?markPaid([id]):markUnpaid([id]);
 
-  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr);
+  const upcomingGigsAll=shownGigs.filter(g=>g.date>=todayStr&&g.status!=='cancelled');
   // "Show past gigs" off should still surface gigs marked unpaid, even once
   // their date has passed — otherwise a gig you're tracking as unpaid just
   // vanishes the moment its date passes. Calendar and Shows each have their
@@ -6750,7 +6777,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#E1F5EE',border:'1px solid #5DCAA5',display:'inline-block'}}),' has gig'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#EEEDFE',border:'1px solid #AFA9EC',display:'inline-block'}}),' wedding'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#CFEBFA',border:'1px solid #2E9BD0',display:'inline-block'}}),' private event'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
+            shownGigs.some(g=>g.status==='cancelled')&&e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#f9fafb',border:'1px solid #e5e7eb',display:'inline-block'}}),' open'),
             e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEF3C7',border:'1px solid #FCD34D',display:'inline-block'}}),' unavailable')
           ),
@@ -6781,7 +6808,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         (()=>{
           // The list can also hold earlier gigs (flagged unpaid, or all past shows when that is switched on), so count only the
           // ones that are really upcoming and show the earlier ones separately.
-          const nUp=filteredUpcoming.filter(g=>g.date>=todayStr).length,nPast=filteredUpcoming.length-nUp;
+          const nUp=filteredUpcoming.filter(g=>g.date>=todayStr&&g.status!=='cancelled').length,nPast=filteredUpcoming.filter(g=>g.date<todayStr).length;
           return e('div',{style:{marginTop:10,fontSize:13,color:'#6b7280'}},nUp+' upcoming gig'+(nUp!==1?'s':'')+(nPast?' · '+nPast+' earlier':''));
         })()
       ),

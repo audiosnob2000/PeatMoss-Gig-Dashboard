@@ -1224,6 +1224,18 @@ test('restoring a show while signed in to Google puts it back on the band calend
   noProblems();
 });
 
+test('a show typed only into Google Calendar gets a saved copy (so reminders cover it); notes and entries with no location do not, and a trashed show stays trashed', async () => {
+  const { olive, id } = await ownerWithTrashedGig({ google: true });
+  const ev = (eid, summary, day, x = {}) => ({ id: eid, summary, location: 'Dock St', status: 'confirmed', start: { date: inDays(day) }, end: { date: inDays(day) }, ...x });
+  olive.google.events.push(ev('g1', 'Google Only', 5), ev('g2', 'Jim is off', 6, { location: '' }), ev('g3', 'Long Ago', -5), ev('oldgig1', 'Back On Calendar', 9));
+  await olive.page.reload(); await inApp(olive);
+  const saved = await poll(async () => { const d = await db.doc(`bands/${id}/gigs/g1`).get(); return d.exists ? d.data() : null; });
+  assert.equal(saved.venue, 'Google Only'); assert.equal(saved.date, inDays(5)); assert.equal(saved.fromCalendar, true);
+  assert.deepEqual((await db.collection(`bands/${id}/gigs`).get()).docs.map(d => d.id).sort(), ['g1', 'oldgig1']);
+  assert.ok((await db.doc(`bands/${id}/gigs/oldgig1`).get()).data().deletedAt);
+  noProblems();
+});
+
 test('restoring when the calendar refuses: it is still restored in the app, and you are told', async () => {
   const { olive, id } = await ownerWithTrashedGig({ google: true, failPosts: true });
   await olive.page.locator('[data-trash="gigs:oldgig1"]').getByRole('button', { name: 'Restore' }).click();

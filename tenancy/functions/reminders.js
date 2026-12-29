@@ -187,16 +187,30 @@ async function activeBandPhones(db) {
   return out;
 }
 
+// A show typed into the app and also on Google Calendar can have two saved copies, the app's pointing at the calendar's
+// (calId). Remind for one only, keeping what the app copy adds: a start time the calendar lacks, or "doing sound".
+function withoutDoubles(gigs) {
+  const byId = new Map(gigs.map(g => [g.id, { ...g }]));
+  for (const g of gigs) {
+    const main = g.calId && g.calId !== g.id && byId.get(g.calId);
+    if (!main) continue;
+    if (!main.time) main.time = g.time;
+    main.selfPA = main.selfPA || g.selfPA;
+    byId.delete(g.id);
+  }
+  return [...byId.values()];
+}
+
 async function runGigReminders(db, messaging, now = new Date()) {
   const cutoffStr = new Date(now.getTime() - 24 * 3600000).toISOString().slice(0, 10);   // no offset reaches back further
   const summary = { bands: 0, sent: 0, failed: 0, staleRemoved: 0 };
   for (const b of await activeBandPhones(db)) {
     const gigsSnap = await b.bandRef.collection('gigs').where('date', '>=', cutoffStr).get();
-    const gigs = gigsSnap.docs.map(d => {
+    const gigs = withoutDoubles(gigsSnap.docs.map(d => {
       const g = d.data();
       if (!g.date || g.deletedAt || g.status === 'cancelled') return null;              // trashed and cancelled shows never remind
-      return { id: d.id, date: g.date, venue: g.venue || 'Untitled', time: g.time || '', selfPA: !!g.selfPA, startDateTime: parseGigStartTime(g.date, g.time || '', b.tz) };
-    }).filter(Boolean);
+      return { id: d.id, date: g.date, venue: g.venue || 'Untitled', time: g.time || '', selfPA: !!g.selfPA, calId: g.calId ? String(g.calId) : '' };
+    }).filter(Boolean)).map(g => ({ ...g, startDateTime: parseGigStartTime(g.date, g.time, b.tz) }));
     if (!gigs.length) continue;
     const due = dueReminders({ gigs, tokens: b.tokens, now, tz: b.tz });
     if (!due.length) continue;
