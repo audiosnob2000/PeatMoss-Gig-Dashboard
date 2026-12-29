@@ -172,18 +172,19 @@ function startsAgree(a,b){const x=showStart(a),y=showStart(b);return x===null||y
 // One show typed in twice (once in the app, once straight into Google Calendar, with slightly different names) is shown once.
 // Only for display: nothing is removed from the database here. The Google Calendar entry is the one kept. An app copy is folded
 // into it when both are on the same date, one name contains the other (whole words), and their start times don't disagree.
+// A copy that was linked to its Google entry (calId, see followCalendar) stays with it even after the entry is moved or renamed.
+function isSameShow(g,c){
+  const words=x=>' '+String(x.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+  const a=words(c),b=words(g);
+  return g.date===c.date&&!!a.trim()&&!!b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
+}
 function combineDoubles(gigs,calIds){
   const onCal=g=>calIds.size?calIds.has(String(g.id)):!!g.fromCalendar;
-  const words=g=>' '+String(g.venue||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
   const main=gigs.filter(onCal);
   const into=new Map(),copies=new Map();
   gigs.forEach(c=>{
     if(onCal(c)) return;
-    const a=words(c);
-    const m=a.trim()&&main.find(g=>{
-      const b=words(g);
-      return g.date===c.date&&b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
-    });
+    const m=(c.calId&&main.find(g=>String(g.id)===String(c.calId)))||main.find(g=>isSameShow(g,c));
     if(!m) return;
     const k=String(m.id),merged=into.get(k)||{...m};
     ['time','location','notes'].forEach(f=>{if(!merged[f]&&c[f]) merged[f]=c[f];});
@@ -4518,7 +4519,7 @@ function TrashPanel({theme,canManage,bandMembers,onRestoreGig,googleConnected}){
   const kinds={gigs:'Show',songs:'Chart',setlists:'Set'};
   const rows=Object.entries(items).flatMap(([col,list])=>list.filter(it=>!it.restoredAs).map(it=>({col,it}))).sort((a,b)=>b.it.deletedAt-a.it.deletedAt);
   const titleOf=(col,it)=>col==='gigs'?(it.venue||'Show')+(it.date?' · '+it.date:''):(it.name||'Untitled');
-  const who=uid=>{const m=bandMembers.find(x=>x.id===uid);return m?(m.name||m.email):'someone';};
+  const who=uid=>{const m=bandMembers.find(x=>x.id===uid);return m?(m.name||m.email):uid==='google'?'Google Calendar':'someone';};
   const run=(key,promise)=>{setBusy(key);promise.catch(()=>alert('That did not work — check your connection and try again.')).finally(()=>setBusy(''));};
   const small={fontSize:12,padding:'5px 10px',borderRadius:8,border:'1px solid #d1d5db',background:'#fff',cursor:'pointer'};
   const FV=firebase.firestore.FieldValue;
@@ -5020,11 +5021,29 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const songFileInputRef=useRef(null);
   const replaceSongFileInputRef=useRef(null);
   const firestoreGigIdsRef=useRef(new Set());
+  const savedGigsRef=useRef(null);          // the band's saved gigs as last loaded; null until then
+  const goneFromCalendarRef=useRef(new Set());   // shows Google no longer has: their saved copies are not shown
+  const syncRef=useRef(null);
   // Guards the checklist Firestore write-effect from firing on mount, before
   // the sync effect below has had a chance to read (or migrate) this
   // device's existing data — otherwise an empty/stale local value could
   // stomp real data still loading from Firestore.
   const checklistHydratedRef=useRef(false);
+  // The checklist on this device shows at once, before the saved copy has loaded. A change made in that gap is also kept in
+  // checklistEditsRef and made again on the saved copy when it arrives; otherwise the saved copy would undo it.
+  const checklistLoadedRef=useRef(false);
+  const checklistEditsRef=useRef([]);
+  const checklistSavedRef=useRef({});     // what was last loaded, so that loading it is not itself saved again
+  const checklistNowRef=useRef({});
+  checklistNowRef.current={members,gigDayLists};
+  const editMembers=fn=>{
+    if(!checklistLoadedRef.current) checklistEditsRef.current.push(d=>({...d,members:fn(d.members)}));
+    setMembers(fn);
+  };
+  const chooseGigDayLists=v=>{
+    if(!checklistLoadedRef.current) checklistEditsRef.current.push(d=>({...d,gigDayLists:v}));
+    setGigDayLists(v);
+  };
   // Same guard, same reasoning, for unpaid-gig marks (also per-device).
   const unpaidHydratedRef=useRef(false);
   // Same guard, but for the stage plot, which is shared band-wide (one doc, no deviceId).
@@ -5111,6 +5130,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   useEffect(()=>{try{const{bandName,calendarId,stagePlotUrl,stagePlotFile,...personal}=settings;localStorage.setItem('pmtf_settings',JSON.stringify(personal));}catch{}},[settings]);
   useEffect(()=>{
     try{localStorage.setItem(lsKey('members'),JSON.stringify(members));localStorage.setItem(lsKey('gigday_lists'),JSON.stringify(gigDayLists));}catch{}
+    const loaded=checklistSavedRef.current;
+    if(loaded.members===members&&loaded.gigDayLists===gigDayLists) return;
     if(checklistHydratedRef.current) bc('checklists').doc(getUserId()).set({members,gigDayLists}).catch(reportWriteError('save your packing list'));
   },[members,gigDayLists]);
   useEffect(()=>{try{localStorage.setItem(lsUserKey('mileage'),JSON.stringify(mileageLog));}catch{}},[mileageLog]);
@@ -5293,6 +5314,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     const prevRemoteIds=firestoreGigIdsRef.current;
     const unsub=bc('gigs').onSnapshot(snap=>{
       const remoteGigs=snap.docs.map(d=>({id:d.id,...d.data()})).filter(g=>!g.deletedAt);   // trashed gigs count as removed
+      const firstLoad=!savedGigsRef.current;
+      savedGigsRef.current=remoteGigs;
+      if(firstLoad&&syncRef.current) syncRef.current(true);   // the sync at startup ran before these were here to compare
       const remoteIds=new Set(remoteGigs.map(g=>String(g.id)));
       const removedIds=new Set([...prevRemoteIds].filter(id=>!remoteIds.has(id)));
       prevRemoteIds.clear();
@@ -5303,6 +5327,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         const localCal=next.filter(g=>g.fromCalendar);
         const byId=new Map(next.map(g=>[String(g.id),g]));
         remoteGigs.forEach(rg=>{
+          if(rg.fromCalendar&&goneFromCalendarRef.current.has(String(rg.id))) return;
           const existing=byId.get(String(rg.id));
           if(existing){
             if(!existing.fromCalendar){
@@ -5345,18 +5370,25 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   },[authUser]);
   useEffect(()=>{
     const myId=getUserId();
+    checklistHydratedRef.current=false;checklistLoadedRef.current=false;
     const unsub=bc('checklists').doc(myId).onSnapshot(doc=>{
-      if(doc.exists){
-        setMembers(doc.data().members||[]);
-        // Our own save comes straight back as a "pending write" snapshot. Taking the choice from it could put back an
-        // older value over a change the person just made, so only a snapshot that is not our own pending write counts
-        // (the first load, or a change made on another device).
-        if(!doc.metadata.hasPendingWrites){
-          const g=doc.data().gigDayLists;
-          setGigDayLists(Array.isArray(g)?g:null);
-        }
+      const first=!checklistLoadedRef.current;
+      const edits=first?checklistEditsRef.current:[];
+      const now=checklistNowRef.current;
+      checklistHydratedRef.current=true;checklistLoadedRef.current=true;checklistEditsRef.current=[];
+      if(!doc.exists&&first&&edits.length>0){
+        bc('checklists').doc(myId).set(now).catch(reportWriteError('save your packing list'));
       }
-      checklistHydratedRef.current=true;
+      // Our own save comes straight back as a "pending write" snapshot. Taking that could put back an older value over a
+      // change the person just made, so after the first load only a change from another device counts.
+      if(doc.exists&&(first||!doc.metadata.hasPendingWrites)){
+        const g=doc.data().gigDayLists;
+        const saved={members:doc.data().members||[],gigDayLists:Array.isArray(g)?g:null};
+        const next=edits.reduce((d,f)=>f(d),saved);
+        checklistSavedRef.current=saved;
+        setMembers(next.members);
+        setGigDayLists(next.gigDayLists);
+      }
     },err=>{checklistHydratedRef.current=true;onDbError(err);});
     return unsub;
   },[authUser]);
@@ -5749,7 +5781,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // id, and the show is saved under that id, so the old trashed copy is marked
   // restoredAs (and hidden) instead of being brought back a second time.
   const restoreGig=async it=>{
-    const{id:oldId,deletedAt:_d,deletedBy:_b,restoredAs:_r,...fields}=it;
+    const{id:oldId,deletedAt:_d,deletedBy:_b,restoredAs:_r,calId:_c,...fields}=it;
     const gig={...fields,id:oldId,fromCalendar:false};
     if(googleAccessToken){
       const token=await currentGoogleToken();
@@ -5767,16 +5799,64 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       await bc('gigs').doc(String(newId)).set(body);
       await bc('gigs').doc(String(oldId)).update({restoredAs:String(newId)});
     }else{
-      await bc('gigs').doc(String(oldId)).update({deletedAt:FV.delete(),deletedBy:FV.delete(),fromCalendar:false});
+      await bc('gigs').doc(String(oldId)).update({deletedAt:FV.delete(),deletedBy:FV.delete(),calId:FV.delete(),fromCalendar:false});
     }
   };
 
+  // Keeps the band's saved copies in step with Google Calendar, which owns a show's date, time, name and place. The reminders
+  // are sent from the saved copies, so a stale one would remind people of the old date.
+  //  - moved or changed in Google: the saved copy is changed to match.
+  //  - deleted in Google: the saved copy is removed, but only when Google itself lists the event as cancelled. Just missing
+  //    is not enough (the band may have switched to another calendar).
+  //  - a show also typed into the app is linked to its Google entry (calId), so it follows it from then on.
+  const followCalendar=async(saved,calGigs,listed,base)=>{
+    const quiet=p=>p.catch(()=>{});   // housekeeping: the next sync tries again
+    const byId=new Map(calGigs.map(g=>[String(g.id),g]));
+    const eventId=g=>g.fromCalendar?String(g.id):g.calId?String(g.calId):null;
+    const missing=[];
+    saved.forEach(g=>{
+      const ref=bc('gigs').doc(String(g.id)),ev=eventId(g);
+      if(!ev){
+        const same=calGigs.filter(c=>isSameShow(c,g));
+        if(same.length===1) quiet(ref.update({calId:String(same[0].id)}));
+        return;
+      }
+      const cal=byId.get(ev);
+      if(!cal){ if(!listed.has(ev)) missing.push(g); return; }
+      const change={};
+      if(cal.date!==g.date) change.date=cal.date;
+      if(cal.time&&(!g.time||!startsAgree(cal.time,g.time))) change.time=cal.time;
+      if(g.fromCalendar){
+        if(cal.venue!==g.venue) change.venue=cal.venue;
+        if(cal.location&&cal.location!==g.location) change.location=cal.location;
+      }
+      if(Object.keys(change).length) quiet(ref.update(change));
+    });
+    if(!missing.length) return;
+    try{
+      const cancelled=new Set();
+      let page='';
+      do{
+        const res=await fetch(base+'&showDeleted=true'+(page?'&pageToken='+encodeURIComponent(page):''));
+        if(!res.ok) return;
+        const data=await res.json();
+        (data.items||[]).forEach(ev=>{if(ev.status==='cancelled') cancelled.add(String(ev.id));});
+        page=data.nextPageToken||'';
+      }while(page);
+      const remove=missing.filter(g=>cancelled.has(eventId(g)));
+      if(!remove.length) return;
+      const ids=new Set(remove.map(g=>String(g.id)));
+      setGigs(p=>p.filter(x=>!ids.has(String(x.id))));
+      remove.forEach(g=>quiet(bc('gigs').doc(String(g.id)).update({deletedAt:Date.now(),deletedBy:'google'})));
+    }catch{}
+  };
   const syncFromGoogleCalendar=async(silent=false)=>{
     if(!settings.calendarId){
       if(!silent)alert('Add your Google Calendar ID in Settings → Calendar first.');
       return;
     }
     setCalSyncing(true);
+    const savedBefore=savedGigsRef.current;   // taken before asking Google: a show saved after this may be missing from its answer
     try{
       // Jan 1 this year through the end of NEXT year, worked out fresh each sync.
       const nowY=new Date().getFullYear();
@@ -5804,7 +5884,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         return;
       }
       setCalLoaded(true);
-      if(items.length>0){
+      if(!items.length&&!silent) alert('No events found on that calendar for this year.');
+      {
         const calGigs=items.map(ev=>{
           const date=ev.start?.date||ev.start?.dateTime?.slice(0,10)||'';
           if(!date) return null;
@@ -5815,17 +5896,12 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           // in the app might not have a location filled in yet.
           const isAppManaged=(ev.description||'').includes('[PMTF_GIG]');
           if(!ev.location&&!isAppManaged) return null;
-          // Prefer the time stored in the description tag — every gig is
-          // written as an all-day event, so it has no real clock time to
-          // derive here; only fall back to deriving from dateTime for
-          // genuinely external events we didn't tag ourselves.
+          // The app writes every gig as an all-day event with its time in the description tag. A real clock time on the
+          // event was therefore set in Google, later than the tag, so it wins; otherwise the tag is used.
+          const clock=d=>d?new Date(d).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
+          const ts=clock(ev.start?.dateTime),te=clock(ev.end?.dateTime);
           const timeTag=(ev.description||'').match(/Time:\s*([^·]+)/);
-          let time=timeTag?timeTag[1].trim():'';
-          if(!time){
-            const ts=ev.start?.dateTime?new Date(ev.start.dateTime).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
-            const te=ev.end?.dateTime?new Date(ev.end.dateTime).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'';
-            time=ts&&te?`${ts}–${te}`:ts;
-          }
+          const time=ts?(te?`${ts}–${te}`:ts):timeTag?timeTag[1].trim():'';
           const venue=ev.summary||'Untitled';
           const selfPA=(ev.description||'').includes('PA: Self');
           // Notes is written last and takes everything after it as-is, since
@@ -5841,6 +5917,10 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         // show the same gig twice forever.
         const dedupeKey=g=>g.date+'|'+(g.venue||'').trim().toLowerCase();
         const calMatch=g=>calGigs.find(cg=>dedupeKey(cg)===dedupeKey(g)&&startsAgree(cg.time,g.time));
+        const listed=new Set(items.map(ev=>String(ev.id)));
+        const gone=(savedBefore||[]).filter(g=>g.fromCalendar&&!listed.has(String(g.id))&&g.date>=start.slice(0,10)&&g.date<end.slice(0,10));
+        goneFromCalendarRef.current=new Set(gone.map(g=>String(g.id)));
+        if(savedBefore) followCalendar(savedBefore,calGigs,listed,base);
         setCalIds(new Set(calGigs.map(g=>String(g.id))));
         setGigs(prev=>{
           // A gig marked unpaid before it ever synced to the real Google
@@ -5874,14 +5954,14 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           return [...prev.filter(g=>!g.fromCalendar&&!calMatch(g)),...mergedCalGigs];
         });
         setLastSynced(new Date().toLocaleTimeString());
-      } else if(!silent){
-        alert('No events found on that calendar for this year.');
       }
     }catch(err){
       if(!silent)alert('Could not sync calendar. Check your connection and try again.');
     }
     setCalSyncing(false);
   };
+
+  syncRef.current=syncFromGoogleCalendar;
 
   // Automatically sync from the band's calendar every time the app opens,
   // so gigs someone else added show up without needing to tap Sync manually.
@@ -6204,14 +6284,20 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     if(allUnpaid) markPaid(ids); else markUnpaid(ids);
   };
 
-  const toggleItem=(mid,iid)=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id===iid?{...it,checked:!it.checked}:it)}));
-  const resetMember=mid=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>({...it,checked:false}))}));
-  const addItem=mid=>{if(!newItemText.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:[...m.items,{id:'i'+Date.now(),text:newItemText.trim(),checked:false}]}));setNewItemText('');};
-  const deleteItem=(mid,iid)=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.filter(it=>it.id!==iid)}));
-  const editItem=(mid,iid,text)=>{if(!text.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id!==iid?it:{...it,text:text.trim()})}));setEditingItemId(null);};
-  const addMember=()=>{if(!newMemberName.trim())return;setMembers(prev=>[...prev,{id:'m'+Date.now(),name:newMemberName.trim(),items:[]}]);setNewMemberName('');setAddingMember(false);};
-  const deleteMember=mid=>{setMembers(prev=>prev.filter(x=>x.id!==mid));setActiveMember(null);setConfirmDelete(null);};
-  const renameMember=(mid,n)=>{if(!n.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,name:n.trim()}));setEditingName(false);};
+  // Saves what the person meant (ticked or not), not "flip it": the saved copy may differ from what was on screen.
+  const toggleItem=(mid,iid)=>{
+    const shown=members.find(m=>m.id===mid)?.items.find(it=>it.id===iid);
+    if(!shown) return;
+    const checked=!shown.checked;
+    editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id===iid?{...it,checked}:it)}));
+  };
+  const resetMember=mid=>editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>({...it,checked:false}))}));
+  const addItem=mid=>{if(!newItemText.trim())return;const item={id:'i'+Date.now(),text:newItemText.trim(),checked:false};editMembers(prev=>prev.map(m=>m.id!==mid||m.items.some(it=>it.id===item.id)?m:{...m,items:[...m.items,item]}));setNewItemText('');};
+  const deleteItem=(mid,iid)=>editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.filter(it=>it.id!==iid)}));
+  const editItem=(mid,iid,text)=>{if(!text.trim())return;editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id!==iid?it:{...it,text:text.trim()})}));setEditingItemId(null);};
+  const addMember=()=>{if(!newMemberName.trim())return;const list={id:'m'+Date.now(),name:newMemberName.trim(),items:[]};editMembers(prev=>prev.some(m=>m.id===list.id)?prev:[...prev,list]);setNewMemberName('');setAddingMember(false);};
+  const deleteMember=mid=>{editMembers(prev=>prev.filter(x=>x.id!==mid));setActiveMember(null);setConfirmDelete(null);};
+  const renameMember=(mid,n)=>{if(!n.trim())return;editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,name:n.trim()}));setEditingName(false);};
 
   const handleSetlistFileUpload=file=>{
     setNewSetlistFileName(file.name);
@@ -6536,7 +6622,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
 
   if(gigDayOpen&&todaysGigs.length>0)return e(GigDayScreen,{
     offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid:toggleUnpaidGig,mileageLog,
-    openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:setGigDayLists,
+    openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:chooseGigDayLists,
     nextGigAfterToday:gigAfterToday,
     onClose:()=>setGigDayOpen(false)
   });
