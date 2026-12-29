@@ -4261,6 +4261,21 @@ function App(){
   // device's existing data — otherwise an empty/stale local value could
   // stomp real data still loading from Firestore.
   const checklistHydratedRef=useRef(false);
+  // The checklist on this device shows at once, before the saved copy has loaded. A change made in that gap is also kept in
+  // checklistEditsRef and made again on the saved copy when it arrives; otherwise the saved copy would undo it.
+  const checklistLoadedRef=useRef(false);
+  const checklistEditsRef=useRef([]);
+  const checklistSavedRef=useRef({});     // what was last loaded, so that loading it is not itself saved again
+  const checklistNowRef=useRef({});
+  checklistNowRef.current={members,gigDayLists};
+  const editMembers=fn=>{
+    if(!checklistLoadedRef.current) checklistEditsRef.current.push(d=>({...d,members:fn(d.members)}));
+    setMembers(fn);
+  };
+  const chooseGigDayLists=v=>{
+    if(!checklistLoadedRef.current) checklistEditsRef.current.push(d=>({...d,gigDayLists:v}));
+    setGigDayLists(v);
+  };
   // Same guard, same reasoning, for unpaid-gig marks (also per-device).
   const unpaidHydratedRef=useRef(false);
   // Same guard, but for the stage plot, which is shared band-wide (one doc, no deviceId).
@@ -4421,6 +4436,8 @@ function App(){
   useEffect(()=>{try{localStorage.setItem('pmtf_settings',JSON.stringify(settings));}catch{}},[settings]);
   useEffect(()=>{
     try{localStorage.setItem('pmtf_members',JSON.stringify(members));localStorage.setItem('pmtf_gigday_lists',JSON.stringify(gigDayLists));}catch{}
+    const loaded=checklistSavedRef.current;
+    if(loaded.members===members&&loaded.gigDayLists===gigDayLists) return;
     if(checklistHydratedRef.current) db.collection('checklists').doc(getUserId()).set({members,gigDayLists}).catch(reportWriteError('save your packing list'));
   },[members,gigDayLists]);
   useEffect(()=>{try{localStorage.setItem('pmtf_mileage',JSON.stringify(mileageLog));}catch{}},[mileageLog]);
@@ -4688,27 +4705,26 @@ function App(){
   // whole checklist is small and always written/read as a unit.
   useEffect(()=>{
     const myId=getUserId();
-    let migrating=false;
+    checklistHydratedRef.current=false;checklistLoadedRef.current=false;
     const unsub=db.collection('checklists').doc(myId).onSnapshot(doc=>{
-      if(!doc.exists&&!migrating&&members.length>0&&!localStorage.getItem('pmtf_members_migrated')){
-        migrating=true;
-        db.collection('checklists').doc(myId).set({members}).then(()=>{
-          try{localStorage.setItem('pmtf_members_migrated','1');}catch{}
-          checklistHydratedRef.current=true;
-        }).catch(()=>{migrating=false;});
-        return;
+      const first=!checklistLoadedRef.current;
+      const edits=first?checklistEditsRef.current:[];
+      const now=checklistNowRef.current;
+      const move=now.members.length>0&&!localStorage.getItem('pmtf_members_migrated');
+      checklistHydratedRef.current=true;checklistLoadedRef.current=true;checklistEditsRef.current=[];
+      if(!doc.exists&&first&&(edits.length>0||move)){
+        db.collection('checklists').doc(myId).set(now).then(()=>{try{localStorage.setItem('pmtf_members_migrated','1');}catch{}}).catch(reportWriteError('save your packing list'));
       }
-      if(doc.exists){
-        setMembers(doc.data().members||[]);
-        // Our own save comes straight back as a "pending write" snapshot. Taking the choice from it could put back an
-        // older value over a change the person just made, so only a snapshot that is not our own pending write counts
-        // (the first load, or a change made on another device).
-        if(!doc.metadata.hasPendingWrites){
-          const g=doc.data().gigDayLists;
-          setGigDayLists(Array.isArray(g)?g:null);
-        }
+      // Our own save comes straight back as a "pending write" snapshot. Taking that could put back an older value over a
+      // change the person just made, so after the first load only a change from another device counts.
+      if(doc.exists&&(first||!doc.metadata.hasPendingWrites)){
+        const g=doc.data().gigDayLists;
+        const saved={members:doc.data().members||[],gigDayLists:Array.isArray(g)?g:null};
+        const next=edits.reduce((d,f)=>f(d),saved);
+        checklistSavedRef.current=saved;
+        setMembers(next.members);
+        setGigDayLists(next.gigDayLists);
       }
-      checklistHydratedRef.current=true;
     },err=>{checklistHydratedRef.current=true;onDbError(err);});
     return unsub;
   },[authUser]);
@@ -5539,14 +5555,20 @@ function App(){
     if(allUnpaid) markPaid(ids); else markUnpaid(ids);
   };
 
-  const toggleItem=(mid,iid)=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id===iid?{...it,checked:!it.checked}:it)}));
-  const resetMember=mid=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>({...it,checked:false}))}));
-  const addItem=mid=>{if(!newItemText.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:[...m.items,{id:'i'+Date.now(),text:newItemText.trim(),checked:false}]}));setNewItemText('');};
-  const deleteItem=(mid,iid)=>setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.filter(it=>it.id!==iid)}));
-  const editItem=(mid,iid,text)=>{if(!text.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id!==iid?it:{...it,text:text.trim()})}));setEditingItemId(null);};
-  const addMember=()=>{if(!newMemberName.trim())return;setMembers(prev=>[...prev,{id:'m'+Date.now(),name:newMemberName.trim(),items:[]}]);setNewMemberName('');setAddingMember(false);};
-  const deleteMember=mid=>{setMembers(prev=>prev.filter(x=>x.id!==mid));setActiveMember(null);setConfirmDelete(null);};
-  const renameMember=(mid,n)=>{if(!n.trim())return;setMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,name:n.trim()}));setEditingName(false);};
+  // Saves what the person meant (ticked or not), not "flip it": the saved copy may differ from what was on screen.
+  const toggleItem=(mid,iid)=>{
+    const shown=members.find(m=>m.id===mid)?.items.find(it=>it.id===iid);
+    if(!shown) return;
+    const checked=!shown.checked;
+    editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id===iid?{...it,checked}:it)}));
+  };
+  const resetMember=mid=>editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>({...it,checked:false}))}));
+  const addItem=mid=>{if(!newItemText.trim())return;const item={id:'i'+Date.now(),text:newItemText.trim(),checked:false};editMembers(prev=>prev.map(m=>m.id!==mid||m.items.some(it=>it.id===item.id)?m:{...m,items:[...m.items,item]}));setNewItemText('');};
+  const deleteItem=(mid,iid)=>editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.filter(it=>it.id!==iid)}));
+  const editItem=(mid,iid,text)=>{if(!text.trim())return;editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,items:m.items.map(it=>it.id!==iid?it:{...it,text:text.trim()})}));setEditingItemId(null);};
+  const addMember=()=>{if(!newMemberName.trim())return;const list={id:'m'+Date.now(),name:newMemberName.trim(),items:[]};editMembers(prev=>prev.some(m=>m.id===list.id)?prev:[...prev,list]);setNewMemberName('');setAddingMember(false);};
+  const deleteMember=mid=>{editMembers(prev=>prev.filter(x=>x.id!==mid));setActiveMember(null);setConfirmDelete(null);};
+  const renameMember=(mid,n)=>{if(!n.trim())return;editMembers(prev=>prev.map(m=>m.id!==mid?m:{...m,name:n.trim()}));setEditingName(false);};
 
   const handleSetlistFileUpload=file=>{
     setNewSetlistFileName(file.name);
@@ -5835,7 +5857,7 @@ function App(){
 
   if(gigDayOpen&&todaysGigs.length>0)return e(GigDayScreen,{
     offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid:toggleUnpaidGig,mileageLog,
-    openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:setGigDayLists,
+    openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:chooseGigDayLists,
     nextGigAfterToday:gigAfterToday,
     onClose:()=>setGigDayOpen(false)
   });
