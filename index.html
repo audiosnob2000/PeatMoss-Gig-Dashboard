@@ -69,7 +69,7 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
   .song-viewer-print,.song-viewer-print *{background:#fff!important;color:#000!important}
 }
 @page{margin:0.4in}
-.tab-bar{display:flex;gap:6px;background:#e9ecef;border-radius:12px;padding:4px;margin-bottom:1.25rem}
+.tab-bar{display:flex;gap:6px;background:#e9ecef;border-radius:12px;padding:4px;margin-bottom:12px}
 .tab-btn{flex:1;padding:8px 0;font-size:13px;border-radius:9px;border:none;cursor:pointer;transition:all 0.15s}
 .tab-btn.active{background:#fff;font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,0.08)}
 .tab-btn:not(.active){background:transparent;color:#6b7280}
@@ -80,10 +80,40 @@ a.mapbtn{display:flex;align-items:center;justify-content:center;box-sizing:borde
 .modal{background:#fff;border-radius:16px;padding:1.5rem;width:min(420px,100%);box-shadow:0 20px 60px rgba(0,0,0,0.2)}
 .overlay>.modal{max-height:100%;overflow-y:auto;overscroll-behavior:contain}
 label{font-size:12px;font-weight:500;color:#6b7280;display:block;margin-bottom:4px;margin-top:12px}
+.cal-card{background:#fff;border:1px solid #e6eaed;border-radius:18px;padding:14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.cal-cell{min-height:68px}
+.cal-cell .cal-gig{font-size:11px;font-weight:600;line-height:1.2}
+.cal-nav{width:36px;height:36px;padding:0;border-radius:99px;border:1px solid #dfe4e8;font-size:19px;line-height:1}
+/* The main page is wide for the calendar; the other tabs keep the width they had. */
+.page-narrow{max-width:688px;margin:0 auto 20px}
 @media(max-width:480px){
-.cal-cell{min-height:48px!important;padding:3px 2px!important}
-.cal-cell .cal-day{font-size:10px!important}
-.cal-cell .cal-gig{font-size:7px!important;padding:1px 2px!important}
+.cal-card{padding:8px 4px!important;margin:0 -6px}
+.cal-cell{min-height:62px;padding:3px!important}
+.cal-cell .cal-day{font-size:12px!important}
+.cal-cell .cal-gig{font-size:9px;letter-spacing:-.015em}
+}
+.cal-cell.cal-short{min-height:32px}
+/* Top part of the main page: band name under the buttons on a phone, beside them on a wide screen. */
+.hd{border-radius:0 0 24px 24px;padding:8px 16px 14px}
+.hd:not(.has-next){margin-bottom:14px}
+.hd.has-next{padding-bottom:52px}
+.hd-bar{display:flex;align-items:center;gap:7px}
+.hd-btn{display:flex;align-items:center;gap:5px;height:36px;padding:0 11px;border:none;border-radius:99px;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0}
+.hd-add{padding:0 14px}
+.hd-name{text-align:center;margin-top:11px;font-weight:700;letter-spacing:-.02em;line-height:1.15;text-wrap:balance;overflow-wrap:anywhere;font-size:max(17px,min(29px,var(--name-max),calc((100vw - 32px)/var(--name-w))))}
+/* The next gig, drawn as a ticket. The two notches are cut out of the card, so whatever is behind it shows through. */
+.ticket-wrap{position:relative;margin:-40px 1rem 14px;filter:drop-shadow(0 3px 7px rgba(16,24,40,.13))}
+.ticket{display:flex;align-items:center;background:#fff;color:#111827;border-radius:18px;padding:11px 0;
+  --cut:#0000 7.6px,#000 8px;
+  -webkit-mask:radial-gradient(circle 8px at 77px 0,var(--cut)) top/100% 51% no-repeat,radial-gradient(circle 8px at 77px 100%,var(--cut)) bottom/100% 51% no-repeat;
+  mask:radial-gradient(circle 8px at 77px 0,var(--cut)) top/100% 51% no-repeat,radial-gradient(circle 8px at 77px 100%,var(--cut)) bottom/100% 51% no-repeat}
+@media(max-width:379px){.hd{padding-left:10px;padding-right:10px}.hd-bar{gap:5px}.hd-btn{padding:0 8px;font-size:12px;gap:4px}.cal-title{font-size:17px!important}}
+@media(min-width:900px){
+.hd{padding:14px 18px 16px}
+.hd.has-next{padding-bottom:56px}
+.hd-name{margin-top:-33px;padding:0 270px;font-size:max(17px,min(25px,calc(360px/var(--name-w))))}
+.cal-cell{min-height:80px}
+.cal-cell .cal-gig{font-size:12.5px}
 }
 @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:0.3}}
 .tracking-dot{animation:pulse-dot 1.4s ease-in-out infinite}
@@ -656,6 +686,18 @@ function bandNameFontSize(name){
   if(len<=46)return 15;
   return 13;
 }
+
+// The address as shown on the next-gig ticket: no zip code and no country, so the street and town fit on one line.
+function shortAddress(loc){
+  return String(loc||'').replace(/\b([A-Z]{2}),?\s+\d{5}(-\d{4})?(?=\s*(,|$))/,'$1').replace(/,\s*(USA|United States)\s*$/i,'').trim();
+}
+function daysAwayLabel(date,today){
+  const d=Math.round((new Date(date+'T12:00:00')-new Date(today+'T12:00:00'))/864e5);
+  return d<1?'Today':d===1?'Tomorrow':'In '+d+' days';
+}
+const unpaidDot=()=>e('span',{style:{background:'#DC2626',color:'#fff',fontSize:7,fontWeight:700,width:11,height:11,borderRadius:'50%',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}},'$');
+const gearIcon=color=>e('svg',{width:21,height:21,viewBox:'0 0 24 24',fill:'none',stroke:color,strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true,style:{display:'block'}},
+  e('circle',{cx:12,cy:12,r:3.2}),e('path',{d:'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.6 1z'}));
 
 // Keep this display clean: just the venue itself (not "@ Venue" add-ons or
 // descriptive suffixes), just town/state (not a full address or business
@@ -3842,7 +3884,7 @@ function TravelModals({mapsApp,startFix,onPreferMaps,askTrack,setAskTrack,goHome
     )
   );
 }
-// Shown (top left, next to the app name) when the phone can't reach the server and the app is running from its saved copy.
+// Shown at the top left (on the main page, in place of the Google pill) when the phone can't reach the server and the app is running from its saved copy.
 function OfflineChip(){
   return e('span',{role:'status',title:'No connection. Showing the copy saved on this phone.',
     style:{background:'#FFB020',color:'#3d2600',borderRadius:99,fontSize:9.5,fontWeight:800,letterSpacing:'0.04em',padding:'3px 8px',textTransform:'uppercase',whiteSpace:'nowrap',lineHeight:1.2}},'Offline');
@@ -6039,88 +6081,80 @@ function App(){
     onClose:()=>setGigDayOpen(false)
   });
 
-  return e('div',{style:{maxWidth:720,margin:'0 auto',paddingBottom:'2rem'}},
-    e('div',{style:{background:theme.primary,borderRadius:'0 0 20px 20px',padding:'1.25rem 1.25rem 1.5rem',marginBottom:'1.25rem'}},
-      e('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}},
-        // With no connection the amber tag takes the place of the app name (the row is too narrow for both next to the Google pill).
-        offline?e(OfflineChip):e('div',{style:{fontSize:11,color:theme.headerSoft||theme.accent,fontWeight:500,letterSpacing:'0.08em',textTransform:'uppercase',whiteSpace:'nowrap'}},'Gig Dashboard'),
-        e('div',{style:{display:'flex',alignItems:'center',gap:8,flexShrink:0}},
-          // Only reachable here once there's a gig today — the only way
-          // this normal view renders on a gig day at all is after Gig Day
-          // was already dismissed via "Calendar ›", so this is its one way
-          // back without reloading the app.
-          todaysGigs.length>0&&e('button',{
-            onClick:()=>setGigDayOpen(true),
-            title:'Back to Gig Day',
-            style:{display:'flex',alignItems:'center',gap:5,border:'none',cursor:'pointer',
-              background:`rgba(${theme.headerBase},0.15)`,color:theme.headerSoft||'#D1FADF',
-              fontSize:11,fontWeight:600,padding:'4px 10px',borderRadius:99}
-          },'🎤 Gig Day'),
-          e('button',{
-            onClick:()=>{setSettingsAutoScroll(true);setShowSettings(true);},
-            title:googleAccessToken?'Connected to Google Calendar':'Not signed in to Google Calendar',
-            style:{display:'flex',alignItems:'center',gap:5,border:'none',cursor:'pointer',
-              background:`rgba(${theme.headerBase},${googleAccessToken?0.15:0.1})`,
-              color:theme.headerSoft||(googleAccessToken?'#D1FADF':'rgba(255,255,255,0.6)'),
-              fontSize:11,fontWeight:500,padding:'4px 10px',borderRadius:99}
-          },
-            e('span',{style:{width:6,height:6,borderRadius:'50%',flexShrink:0,
-              background:googleAccessToken?'#4ADE80':`rgba(${theme.headerBase},0.4)`}}),
-            e(GoogleCalendarIcon,{size:12}),
-            googleAccessToken?'Synced':'Not linked'
-          ),
-          e('button',{onClick:()=>setShowSettings(true),style:{background:'none',border:'none',cursor:'pointer',fontSize:18,opacity:0.6,padding:0}},'⚙️'),
-          e('button',{onClick:openAdd,style:{background:theme.mid,color:theme.midText,border:`1px solid ${theme.light}`,borderRadius:10,padding:'7px 14px',cursor:'pointer',fontWeight:500,fontSize:13,whiteSpace:'nowrap'}},'+ Add gig')
-        )
+  const bandName=settings.bandName||'';
+  // Text colour for theme-coloured words on white. A very light theme can't be read on white, so it uses the dark text instead.
+  const onWhite=theme.headerSoft?'#1a1a2e':theme.primary;
+  const dayKey=d=>`${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+  // A sixth week with nothing in it is drawn short, so the whole month still fits on a phone.
+  const shortLastWeek=!cells.slice(35).some(d=>d&&((gigsByDate[dayKey(d)]||[]).length||(unavailableByDate[dayKey(d)]||[]).length));
+
+  return e('div',{style:{maxWidth:940,margin:'0 auto',paddingBottom:12}},
+    e('div',{className:'hd'+(nextGig?' has-next':''),style:{background:theme.primary,color:theme.headerText}},
+      e('div',{className:'hd-bar'},
+        // With no connection the amber tag takes the place of the Google pill (there is no room for both on a phone).
+        offline?e(OfflineChip):e('button',{
+          className:'hd-btn',
+          onClick:()=>{setSettingsAutoScroll(true);setShowSettings(true);},
+          title:googleAccessToken?'Connected to Google Calendar':'Not signed in to Google Calendar',
+          style:{background:`rgba(${theme.headerBase},0.15)`,color:theme.headerText,fontWeight:500}
+        },
+          e('span',{style:{width:7,height:7,borderRadius:'50%',flexShrink:0,background:googleAccessToken?'#3CCB7F':`rgba(${theme.headerBase},0.45)`}}),
+          e(GoogleCalendarIcon,{size:14}),
+          googleAccessToken?'Synced':'Not linked'
+        ),
+        // Only there on a gig day, after Gig Day was closed with "Calendar ›": the one way back without reloading the app.
+        todaysGigs.length>0&&e('button',{className:'hd-btn',onClick:()=>setGigDayOpen(true),title:'Back to Gig Day',style:{background:'#FFD166',color:'#3A2A00'}},'🎤 Gig Day'),
+        e('span',{style:{flex:1}}),
+        e('button',{onClick:()=>setShowSettings(true),title:'Settings','aria-label':'Settings',style:{background:'none',border:'none',padding:'7px 4px',flexShrink:0}},gearIcon(theme.headerText)),
+        e('button',{className:'hd-btn hd-add',onClick:openAdd,style:{background:'#fff',color:onWhite}},'+ Add gig')
       ),
-      e('div',{style:{
-        fontSize:bandNameFontSize(settings.bandName),fontWeight:600,color:theme.headerText,
-        textAlign:'center',marginTop:16,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'
-      }},settings.bandName),
-      e('div',{style:{display:'flex',gap:10,marginTop:'1rem',flexWrap:'wrap'}},
-        [{label:'Upcoming Gigs',value:upcomingCount,accent:theme.light},{label:'Confirmed',value:confirmed,accent:theme.accent},{label:'Weddings',value:weddings,accent:'#AFA9EC'}].map(c=>
-          e('div',{key:c.label,style:{flex:1,minWidth:80,background:`rgba(${theme.headerBase},0.1)`,borderRadius:10,padding:'10px 14px',border:`1px solid rgba(${theme.headerBase},0.15)`}},
-            e('div',{style:{fontSize:10,color:theme.headerSoft||c.accent,fontWeight:500,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:2}},c.label),
-            e('div',{style:{fontSize:26,fontWeight:500,color:theme.headerText,lineHeight:1}},c.value)
-          )
-        )
-      ),
-      nextGig&&e('div',{style:{marginTop:12,background:`rgba(${theme.headerBase},0.08)`,borderRadius:10,padding:'8px 14px',border:`1px solid rgba(${theme.headerBase},0.12)`,display:'flex',alignItems:'center',gap:10}},
-        e('div',{style:{width:8,height:8,borderRadius:'50%',background:theme.light,flexShrink:0}}),
-        e('div',{style:{fontSize:12,color:theme.headerSoft||'#E1F5EE',overflow:'hidden'}},
-          'Next up: ',e('span',{style:{fontWeight:500,color:theme.headerText}},(nextGig.selfPA?'🔊 ':'')+nextGig.venue),
-          e('span',{style:{color:theme.headerSoft||theme.accent}},` · ${nextGig.location} · ${friendlyDate(nextGig.date)}${nextGig.time?' · '+nextGig.time:''}`)
-        )
-      )
+      e('div',{className:'hd-name',style:{'--name-max':(bandNameFontSize(bandName)+3)+'px','--name-w':Math.max(8,bandName.length)*0.56}},bandName),
+      e('div',{style:{textAlign:'center',fontSize:13,marginTop:3,opacity:.94}},
+        [upcomingCount+' upcoming',confirmed+' confirmed',weddings+(weddings===1?' wedding':' weddings')].join('  ·  '))
     ),
+    nextGig&&e('div',{className:'ticket-wrap'},e('div',{className:'ticket'},
+      e('div',{style:{width:76,flexShrink:0,textAlign:'center',color:onWhite}},
+        e('div',{style:{fontSize:12,fontWeight:600}},friendlyDate(nextGig.date).split(',')[0]),
+        e('div',{style:{fontSize:29,fontWeight:700,letterSpacing:'-.03em',lineHeight:1.02}},+nextGig.date.slice(8)),
+        e('div',{style:{fontSize:12,fontWeight:600,marginTop:1}},MONTHS[+nextGig.date.slice(5,7)-1])
+      ),
+      e('div',{style:{alignSelf:'stretch',margin:'3px 0',borderLeft:'2px dashed #d3dce0'}}),
+      e('div',{style:{flex:1,minWidth:0,padding:'0 16px 0 15px'}},
+        e('div',{style:{display:'flex',alignItems:'baseline',gap:8}},
+          e('div',{style:{flex:1,minWidth:0,fontSize:21,fontWeight:700,letterSpacing:'-.022em',lineHeight:1.18,overflowWrap:'anywhere'}},(nextGig.selfPA?'🔊 ':'')+nextGig.venue,
+            nextGig.status==='hold'&&e('span',{style:{marginLeft:7,letterSpacing:0,verticalAlign:'middle',lineHeight:1,display:'inline-flex'}},holdTag(10))),
+          e('span',{style:{fontSize:13,fontWeight:500,color:'#5b6670',flexShrink:0}},daysAwayLabel(nextGig.date,todayStr))
+        ),
+        nextGig.time&&e('div',{style:{fontSize:14.5,fontWeight:500,color:'#1f2937',marginTop:2}},nextGig.time),
+        nextGig.location&&e('div',{style:{fontSize:13.5,color:'#5b6670',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},shortAddress(nextGig.location))
+      )
+    )),
     e('div',{style:{padding:'0 1rem'}},
       e(WhatsChangedBanner,{
         summary:changeSummary,expanded:changeExpanded,
         onToggle:()=>setChangeExpanded(x=>!x),onDismiss:dismissChangeSummary,onOpenGig:openGigPopup
       }),
       e('div',{className:'tab-bar'},
-        [{id:'calendar',label:'Calendar'},{id:'list',label:'Shows'},{id:'songs',label:'Charts/Sets'},{id:'checklist',label:'✓'}].map(t=>
-          e('button',{key:t.id,className:'tab-btn'+(tab===t.id?' active':''),style:{color:tab===t.id?theme.primary:'#6b7280',fontSize:t.id==='checklist'?15:undefined},onClick:()=>setTab(t.id)},t.label)
+        [{id:'calendar',label:'Calendar'},{id:'list',label:'Shows'},{id:'songs',label:'Charts/Sets'},{id:'checklist',label:'Checklist'}].map(t=>
+          e('button',{key:t.id,className:'tab-btn'+(tab===t.id?' active':''),style:{color:tab===t.id?onWhite:'#6b7280'},onClick:()=>setTab(t.id)},t.label)
         )
       ),
       tab==='calendar'&&e('div',null,
-        e('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:8}},
-          e('button',{onClick:()=>navMonth(-1),style:{padding:'4px 12px'}},'‹'),
-          e('span',{style:{fontWeight:500,fontSize:15}},MONTHS[calMonth]+' '+calYear),
-          e('button',{onClick:()=>navMonth(1),style:{padding:'4px 12px'}},'›')
+        e('div',{style:{display:'flex',alignItems:'center',gap:8,marginBottom:12}},
+          e('span',{className:'cal-title',style:{fontWeight:700,fontSize:21,letterSpacing:'-.02em',lineHeight:1.15,color:'#111827',flex:1}},FULL_MONTHS[calMonth]+' ',e('span',{style:{fontWeight:400,color:'#6b7280'}},calYear)),
+          !unpaidMode&&e('button',{onClick:()=>setUnpaidMode(true),style:{height:36,padding:'0 13px',borderRadius:99,border:'1px solid #dfe4e8',fontSize:12.5,fontWeight:500,whiteSpace:'nowrap'}},'$ Mark unpaid'),
+          e('button',{className:'cal-nav',onClick:()=>navMonth(-1),'aria-label':'Previous month'},'‹'),
+          e('button',{className:'cal-nav',onClick:()=>navMonth(1),'aria-label':'Next month'},'›')
         ),
-        e('div',{style:{display:'flex',justifyContent:unpaidMode?'space-between':'flex-end',alignItems:'center',marginBottom:'1rem',
-            ...(unpaidMode?{background:'#FEF2F2',border:'1px solid #FCA5A5',borderRadius:8,padding:'8px 12px'}:{})}},
-          unpaidMode
-            ?e('span',{style:{fontSize:11.5,color:'#991B1B'}},'Selecting unpaid gigs — tap gigs below')
-            :e('span',{onClick:()=>setUnpaidMode(true),style:{fontSize:12,fontWeight:500,color:'#DC2626',cursor:'pointer',display:'flex',alignItems:'center',gap:4}},'💲 Mark unpaid gigs'),
-          unpaidMode&&e('button',{onClick:()=>setUnpaidMode(false),style:{fontSize:11,fontWeight:600,color:'#991B1B',background:'#fff',border:'1px solid #FCA5A5',borderRadius:6,padding:'4px 10px'}},'Done')
+        unpaidMode&&e('div',{style:{display:'flex',alignItems:'center',gap:12,background:'#FDECEC',borderRadius:14,padding:'9px 9px 9px 14px',marginBottom:12}},
+          e('span',{style:{flex:1,fontSize:13.5,fontWeight:500,color:'#8F1D1D'}},"Tap any gig that hasn't paid you yet"),
+          e('button',{onClick:()=>setUnpaidMode(false),style:{background:'#DC2626',color:'#fff',border:'none',borderRadius:99,fontWeight:600,padding:'8px 16px'}},'Done')
         ),
-        e('div',{style:{display:'grid',gridTemplateColumns:'repeat(7,minmax(0,1fr))',gap:3,marginBottom:8}},
+        e('div',{className:'cal-card'},e('div',{style:{display:'grid',gridTemplateColumns:'repeat(7,minmax(0,1fr))',gap:3}},
           DAYS.map(d=>e('div',{key:d,style:{textAlign:'center',fontSize:11,color:'#6b7280',padding:'4px 0',fontWeight:500}},d)),
           cells.map((day,i)=>{
             if(!day)return e('div',{key:'e'+i});
-            const ds=`${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+            const ds=dayKey(day);
             const dg=gigsByDate[ds]||[];
             const isToday=ds===todayStr;
             const hasgig=dg.length>0;
@@ -6129,17 +6163,23 @@ function App(){
             const hasPrivate=dg.some(g=>g.type==='private event'&&g.status!=='cancelled');
             const hasUnpaid=dg.some(g=>unpaidGigIds.includes(g.id));
             const du=unavailableByDate[ds]||[];
-            return e('div',{key:day,className:'cal-cell',onClick:()=>{
+            return e('div',{key:day,className:'cal-cell'+(i>=35&&shortLastWeek?' cal-short':''),onClick:()=>{
                 if(unpaidMode){if(hasgig)toggleUnpaidForDay(dg);return;}
                 if(dg.length===1)openGigPopup(dg[0]);
                 else if(dg.length>1)setDayPopup({date:ds,gigs:dg});
                 else{setDayChoice({date:ds});try{setUnavailName(localStorage.getItem('pmtf_unavail_name')||'');}catch{setUnavailName('');}}
               },
-              style:{minHeight:56,padding:'4px 5px',borderRadius:8,cursor:'pointer',position:'relative',
-                background:allCancelled?'#FEE2E2':hasWedding?'#EEEDFE':hasPrivate?'#CFEBFA':hasgig?'#E1F5EE':'#f9fafb',
-                border:isToday?`2px solid ${theme.mid}`:allCancelled?'1px solid #F87171':hasWedding?'1px solid #AFA9EC':hasPrivate?'1px solid #2E9BD0':hasgig?'1px solid #5DCAA5':'1px solid #e5e7eb',
-                overflow:'hidden'}},
-              e('div',{className:'cal-day',style:{fontSize:12,fontWeight:isToday?500:400,color:isToday?theme.primary:allCancelled?'#B91C1C':hasWedding?'#534AB7':hasPrivate?'#0B4F71':hasgig?'#085041':'#9ca3af'}},day),
+              style:{padding:'5px 6px',borderRadius:10,cursor:'pointer',overflow:'hidden',
+                background:allCancelled?'#FEE2E2':hasWedding?'#E6E3FD':hasPrivate?'#CFEBFA':hasgig?'#D3F1E5':'transparent',
+                // Choosing unpaid gigs: the days you can tap get a red edge (thicker once marked) and the empty days fade back.
+                boxShadow:unpaidMode&&hasgig?(hasUnpaid?'inset 0 0 0 2px #DC2626':'inset 0 0 0 1.5px #F1A3A3'):'none',
+                opacity:unpaidMode&&!hasgig?.45:1}},
+              e('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',minHeight:22}},
+                e('div',{className:'cal-day',style:{fontSize:13,fontWeight:isToday||hasgig?700:500,
+                  ...(isToday?{width:22,height:22,borderRadius:'50%',display:'flex',alignItems:'center',justifyContent:'center',background:theme.primary}:{}),
+                  color:isToday?theme.headerText:allCancelled?'#B91C1C':hasWedding?'#4A3FA8':hasPrivate?'#0B4F71':hasgig?'#085041':'#6b7280'}},day),
+                e('span',{style:{display:'flex',alignItems:'center',gap:2}},dg.some(g=>g.selfPA)&&e('span',{style:{fontSize:8}},'🔊'),hasUnpaid&&unpaidDot())
+              ),
               dg.map(g=>{
                 // Color the chip by gig type (wedding = purple, etc.) so it
                 // matches the day cell's own type-based styling above —
@@ -6148,32 +6188,24 @@ function App(){
                 // since that's the more important thing to flag at a glance.
                 const gs=g.status==='cancelled'?STATUS_STYLE.cancelled:typeStyle(g.type);
                 const isChanged=highlightedGigIds.has(String(g.id));
-                return e('div',{key:g.id,className:'cal-gig',style:{fontSize:9,marginTop:2,color:gs.color,background:gs.bg,borderRadius:3,padding:'1px 4px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',
-                  outline:unpaidMode?'2px dashed #DC2626':isChanged?'2px solid #2563EB':'none',outlineOffset:1}},(g.selfPA?'🔊 ':'')+g.venue,
+                // One gig may use two lines for its name; with more than one that day, each keeps to a single line.
+                return e('div',{key:g.id,className:'cal-gig',style:{marginTop:2,color:gs.color,borderRadius:3,
+                  outline:isChanged?'2px solid #2563EB':'none',outlineOffset:1}},
+                  e('div',{style:{overflow:'hidden',textOverflow:'ellipsis',...(dg.length>1?{whiteSpace:'nowrap'}:{display:'-webkit-box',WebkitBoxOrient:'vertical',WebkitLineClamp:2,overflowWrap:'anywhere'})}},g.venue),
                   g.status==='hold'&&e('div',{style:{marginTop:1}},holdTag(7)));
               }),
-              du.map(u=>e('div',{key:'u'+u.id,className:'cal-unavail',style:{fontSize:9,marginTop:2,color:'#92400E',background:'#FEF3C7',border:'1px solid #FCD34D',borderRadius:3,padding:'1px 4px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},'✕ '+u.name)),
-              hasUnpaid&&e('div',{style:{position:'absolute',top:1,right:1,background:'#DC2626',color:'#fff',fontSize:7,fontWeight:700,width:11,height:11,borderRadius:'50%',display:'flex',alignItems:'center',justifyContent:'center'}},'$')
+              du.map(u=>e('div',{key:'u'+u.id,className:'cal-unavail',style:{fontSize:9,marginTop:2,color:'#92400E',background:'#FEF3C7',border:'1px solid #FCD34D',borderRadius:3,padding:'1px 4px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},'✕ '+u.name))
             );
           })
-        ),
-        e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:12,color:'#6b7280',flexWrap:'wrap',gap:12}},
-          e('div',{style:{display:'flex',gap:12,flexWrap:'wrap'}},
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#E1F5EE',border:'1px solid #5DCAA5',display:'inline-block'}}),' has gig'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#EEEDFE',border:'1px solid #AFA9EC',display:'inline-block'}}),' wedding'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#CFEBFA',border:'1px solid #2E9BD0',display:'inline-block'}}),' private event'),
-            shownGigs.some(g=>g.status==='hold')&&e('span',{style:{display:'flex',alignItems:'center',gap:5}},holdTag(8),' on hold'),
-            shownGigs.some(g=>g.status==='cancelled')&&e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEE2E2',border:'1px solid #F87171',display:'inline-block'}}),' cancelled'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#f9fafb',border:'1px solid #e5e7eb',display:'inline-block'}}),' open'),
-            e('span',{style:{display:'flex',alignItems:'center',gap:5}},e('span',{style:{width:10,height:10,borderRadius:3,background:'#FEF3C7',border:'1px solid #FCD34D',display:'inline-block'}}),' unavailable')
-          ),
-          e('span',{style:{display:'flex',alignItems:'center',gap:5}},
-            e('span',{style:{background:'#DC2626',color:'#fff',fontSize:7,fontWeight:700,width:11,height:11,borderRadius:'50%',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}},'$'),
-            ' unpaid'
-          )
+        )),
+        e('div',{style:{display:'flex',flexWrap:'wrap',gap:'8px 16px',marginTop:12,fontSize:12,color:'#4b5563'}},
+          [['#5DCAA5','Gig'],['#8B80E8','Wedding'],['#2E9BD0','Private event'],['#F5B82E','Unavailable'],shownGigs.some(g=>g.status==='cancelled')&&['#F87171','Cancelled']].filter(Boolean).map(([color,label])=>
+            e('span',{key:label,style:{display:'flex',alignItems:'center',gap:6}},e('span',{style:{width:9,height:9,borderRadius:'50%',background:color}}),label)),
+          e('span',{style:{display:'flex',alignItems:'center',gap:6}},holdTag(8),'On hold'),
+          e('span',{style:{display:'flex',alignItems:'center',gap:6}},unpaidDot(),'Unpaid')
         )
       ),
-      tab==='list'&&e('div',null,
+      tab==='list'&&e('div',{className:'page-narrow'},
         e('input',{value:showsSearch,onChange:ev=>setShowsSearch(ev.target.value),
           placeholder:'Search by venue, type, month...',
           style:{marginBottom:12,padding:'9px 12px',border:'1px solid #d1d5db',borderRadius:10,fontSize:14,width:'100%',background:'#fff'}}),
@@ -6198,7 +6230,7 @@ function App(){
           return e('div',{style:{marginTop:10,fontSize:13,color:'#6b7280'}},nUp+' upcoming gig'+(nUp!==1?'s':'')+(nPast?' · '+nPast+' earlier':''));
         })()
       ),
-      tab==='songs'&&e('div',null,
+      tab==='songs'&&e('div',{className:'page-narrow'},
         // Charts and Sets as one in-page switch instead of two tabs — the
         // whole reason this lives here now. "Add to Set" from the Charts
         // side below lands you in Sets, same as finishing a new one does.
@@ -6522,7 +6554,7 @@ function App(){
           )
         )
       ),
-      tab==='checklist'&&e('div',null,
+      tab==='checklist'&&e('div',{className:'page-narrow'},
         !activeMember&&e('div',null,
           e('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fill, minmax(110px,1fr))',gap:10,marginBottom:14}},
             members.map(m=>{
