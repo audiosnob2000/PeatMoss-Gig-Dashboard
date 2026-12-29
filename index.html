@@ -4791,20 +4791,23 @@ function App(){
   // in the background so it never actually expires mid-use. Falls back to
   // clearing the sign-in state (prompting the user to reconnect) only if
   // the stored refresh token itself is no longer valid.
+  // Resolves to the new token, false if the sign-in is really over, or null if the server could not be reached (the sign-in is
+  // kept then, so a later try can still renew it).
   const refreshGoogleToken=useCallback(()=>{
     return fetch(FUNCTIONS_BASE_URL+'/refreshGoogleAuthToken',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({deviceId:getDeviceId()})
-    }).then(r=>r.json().then(data=>({ok:r.ok,data}))).then(({ok,data})=>{
+    }).then(r=>r.json().then(data=>({ok:r.ok,status:r.status,data}))).then(({ok,status,data})=>{
       if(ok){
         setGoogleAccessToken(data.accessToken);
         setGoogleTokenExpiresAt(Date.now()+data.expiresIn*1000);
-        return true;
+        return data.accessToken;
       }
+      if(status>=500) return null;
       setGoogleAccessToken(null);
       setGoogleTokenExpiresAt(null);
       return false;
-    }).catch(()=>false);
+    }).catch(()=>null);
   },[]);
   useEffect(()=>{
     if(googleTokenExpiresAt&&Date.now()>=googleTokenExpiresAt-5*60*1000) refreshGoogleToken();
@@ -4929,8 +4932,8 @@ function App(){
   // Returns {ok:true, id} (or {ok:true} for DELETE) on success, or
   // {ok:false, error} with a specific, human-readable reason on failure —
   // callers surface that exact reason instead of guessing why it failed.
-  const writeGigToCalendar=async(method,g,googleEventId)=>{
-    if(!googleAccessToken) return {ok:false,error:'Not signed in.'};
+  const writeGigToCalendar=async(method,g,googleEventId,token=googleAccessToken)=>{
+    if(!token) return {ok:false,error:'Not signed in.'};
     if(!settings.calendarId){
       const error='No Calendar ID configured. Reopen Settings or reset the app to pick up the band\'s calendar.';
       setGoogleAuthError('Could not save to Google Calendar: '+error);
@@ -4971,11 +4974,19 @@ function App(){
     const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(settings.calendarId)}/events`;
     const url=method==='POST'?base:`${base}/${encodeURIComponent(googleEventId)}`;
     try{
-      const res=await fetch(url,{
+      const send=t=>fetch(url,{
         method,
-        headers:{'Authorization':'Bearer '+googleAccessToken,'Content-Type':'application/json'},
+        headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},
         body:method==='DELETE'?undefined:JSON.stringify(body)
       });
+      let res=await send(token);
+      if(res.status===401){   // Google no longer takes this sign-in: renew it once and try again
+        const renewed=await refreshGoogleToken();
+        if(renewed) res=await send(renewed);
+      }
+      // Already gone from the calendar is what a delete wants. 404 can also mean "no access to this calendar", so it only
+      // counts when the last sync did not have the event either.
+      if(method==='DELETE'&&(res.status===410||(res.status===404&&notOnCalendar(googleEventId)))) return {ok:true};
       if(!res.ok){
         const err=await res.json().catch(()=>({}));
         const error=err.error?.message||('HTTP '+res.status);
@@ -4994,10 +5005,19 @@ function App(){
 
   // A stale token looks identical to a valid one until an API call actually
   // fails — check the expiry we already track before ever attempting a
-  // write, so we can tell the user right away instead of pretending success
-  // and letting the next auto-sync silently erase the change later.
+  // write, so we can renew it first instead of pretending success and
+  // letting the next auto-sync silently erase the change later.
   const isGoogleTokenExpired=()=>googleTokenExpiresAt&&Date.now()>=googleTokenExpiresAt;
-  const clearExpiredGoogleAuth=()=>{setGoogleAccessToken(null);setGoogleTokenExpiresAt(null);};
+  const currentGoogleToken=async()=>isGoogleTokenExpired()?refreshGoogleToken():googleAccessToken;
+  // Why there is no usable token, and what to do about it. tk is what currentGoogleToken gave.
+  const noTokenReason=(tk,what,again)=>tk===null
+    ?'Could not reach Google, so '+what+'. Check your connection, then '+again+'.'
+    :'Your Google sign-in expired, so '+what+'. Sign in again under Settings → Calendar, then '+again+'.';
+  // True for a show the last sync did not find: it was removed in Google and only a copy is left here.
+  const notOnCalendar=id=>calIds.size>0&&!calIds.has(String(id));
+  // One save, and one delete per show, at a time: a second tap while the first is still on its way does nothing.
+  const savingRef=useRef(false);
+  const deletingRef=useRef(new Set());
 
   // A calendar-sourced gig re-reads venue/date/location/time from Google on
   // every sync, and Firestore's copy of those four is deliberately ignored
@@ -5006,6 +5026,11 @@ function App(){
   // the next sync. Refuse it outright instead of pretending it saved.
   const CALENDAR_OWNED_FIELDS=[['date','date'],['venue','venue name'],['location','location'],['time','set time']];
   const saveGig=async g=>{
+    if(savingRef.current) return;
+    savingRef.current=true;
+    try{ await saveGigNow(g); }finally{ savingRef.current=false; }
+  };
+  const saveGigNow=async g=>{
     const before=shownGigs.find(x=>x.id===g.id);
     if(!googleAccessToken&&g.fromCalendar&&before){
       const changed=CALENDAR_OWNED_FIELDS.filter(([f])=>String(before[f]??'')!==String(g[f]??''));
@@ -5019,13 +5044,13 @@ function App(){
       }
     }
     if(googleAccessToken){
-      if(isGoogleTokenExpired()){
-        clearExpiredGoogleAuth();
-        alert('Your Google sign-in expired, so this didn\'t save to the shared calendar. Sign in again under Settings → Calendar, then make this change again.');
+      const token=await currentGoogleToken();
+      if(!token){
+        alert(noTokenReason(token,'this didn\'t save to the shared calendar','make this change again'));
         if(g.fromCalendar){closeModal();return;} // don't apply an edit that wasn't actually saved
       } else {
         const isNewFromCalendar=!g.fromCalendar;
-        const result=await writeGigToCalendar(g.fromCalendar?'PATCH':'POST',g,g.fromCalendar?g.id:null);
+        const result=await writeGigToCalendar(g.fromCalendar?'PATCH':'POST',g,g.fromCalendar?g.id:null,token);
         if(result.ok){
           g={...g,fromCalendar:true,id:isNewFromCalendar?result.id:g.id};
         } else if(g.fromCalendar){
@@ -5052,15 +5077,26 @@ function App(){
     closeModal();
   };
   const deleteGig=async id=>{
+    if(deletingRef.current.has(id)) return;
+    deletingRef.current.add(id);
+    try{ await deleteGigNow(id); }finally{ deletingRef.current.delete(id); }
+  };
+  const deleteGigNow=async id=>{
     const target=gigs.find(x=>x.id===id);
+    // Deleting it only here would not last: the next sync would bring it back.
+    if(!googleAccessToken&&target?.fromCalendar&&!notOnCalendar(id)){
+      alert('This gig is on the band\'s shared Google Calendar, so it wasn\'t deleted. Connect Google Calendar under Settings → Calendar, then delete it again.');
+      closeModal();
+      return;
+    }
     if(googleAccessToken&&target?.fromCalendar){
-      if(isGoogleTokenExpired()){
-        clearExpiredGoogleAuth();
-        alert('Your Google sign-in expired, so this wasn\'t deleted from the shared calendar. Sign in again under Settings → Calendar, then delete it again.');
+      const token=await currentGoogleToken();
+      if(!token){
+        alert(noTokenReason(token,'this wasn\'t deleted','delete it again'));
         closeModal();
         return;
       }
-      const result=await writeGigToCalendar('DELETE',target,id);
+      const result=await writeGigToCalendar('DELETE',target,id,token);
       if(!result.ok){
         alert('Could not delete this from the shared calendar. It was not removed.\n\nReason: '+result.error);
         closeModal();
