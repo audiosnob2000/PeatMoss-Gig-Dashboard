@@ -6051,12 +6051,28 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const [changeExpanded,setChangeExpanded]=useState(false);
   const [highlightedGigIds,setHighlightedGigIds]=useState(()=>new Set());
   const changesComputedRef=useRef(false);
+  // What this device has already been told about. Three saved things: the list itself, a marker that it was written by this
+  // version (older ones only moved on when the × was tapped, so they can be months stale), and, once updates have been shown,
+  // the list to switch to from the next day on. So a mark lasts for the day it is first shown and then clears by itself.
+  const SEEN=lsKey('last_seen_gigs'),SEEN_NEXT=lsKey('last_seen_next'),SEEN_VER=lsKey('last_seen_v');
+  const seenList=useCallback(()=>shownGigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''})),[shownGigs]);
   const saveSeenGigsSnapshot=useCallback(()=>{
     try{
-      const snap=shownGigs.map(g=>({id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''}));
-      localStorage.setItem(lsKey('last_seen_gigs'),JSON.stringify(snap));
+      localStorage.setItem(SEEN,JSON.stringify(seenList()));
+      localStorage.setItem(SEEN_VER,'2');
+      localStorage.removeItem(SEEN_NEXT);
     }catch{}
-  },[shownGigs]);
+  },[seenList]);
+  // The app can stay open in the background for days, so a new day checks again.
+  const seenDayRef=useRef(todayStr),seenNowRef=useRef(null);
+  useEffect(()=>{
+    if(seenDayRef.current===todayStr)return;
+    seenDayRef.current=todayStr;
+    changesComputedRef.current=false;
+    setChangeSummary(null);
+    setChangeExpanded(false);
+    setHighlightedGigIds(new Set());
+  },[todayStr]);
   useEffect(()=>{
     if(changesComputedRef.current)return;
     // Debounce against the initial burst of Firestore snapshot updates on
@@ -6066,7 +6082,18 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       if(changesComputedRef.current)return;
       changesComputedRef.current=true;
       let lastSeen=null;
-      try{lastSeen=JSON.parse(localStorage.getItem(lsKey('last_seen_gigs'))||'null');}catch{}
+      let nextSeen=null;
+      try{
+        if(localStorage.getItem(SEEN_VER)==='2'){
+          lastSeen=JSON.parse(localStorage.getItem(SEEN)||'null');
+          nextSeen=JSON.parse(localStorage.getItem(SEEN_NEXT)||'null');
+          if(nextSeen&&nextSeen.day!==todayStr){
+            lastSeen=nextSeen.gigs;nextSeen=null;
+            localStorage.setItem(SEEN,JSON.stringify(lastSeen));
+            localStorage.removeItem(SEEN_NEXT);
+          }
+        }
+      }catch{}
       if(!lastSeen){
         // First-ever load on this device: nothing to compare against yet. Wait for the calendar before noting what's been
         // seen, or every calendar show would look new the next time the app opens.
@@ -6082,16 +6109,20 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         if((prev.time||'').replace(/\s+/g,' ')!==(g.time||'').replace(/\s+/g,' '))timeChanged.push({gig:g,oldTime:prev.time||''});
         if((prev.notes||'').trim()!==(g.notes||'').trim()&&(g.notes||'').trim())notesChanged.push({gig:g,isNew:!(prev.notes||'').trim()});
       });
-      // Most of the schedule "changing" at once isn't news: the saved list was incomplete or out of date. Start fresh quietly.
-      const flagged=new Set([...added,...timeChanged.map(c=>c.gig),...notesChanged.map(c=>c.gig)]).size;
-      if(flagged>=8&&flagged>shownGigs.length/2){saveSeenGigsSnapshot();return;}
-      if(flagged){
+      if(added.length||timeChanged.length||notesChanged.length){
+        seenNowRef.current=nextSeen?null:seenList();
         setChangeSummary({added,timeChanged,notesChanged});
         setHighlightedGigIds(new Set([...added.map(g=>String(g.id)),...timeChanged.map(c=>String(c.gig.id)),...notesChanged.map(c=>String(c.gig.id))]));
       }
     },1200);
     return ()=>clearTimeout(t);
-  },[shownGigs,saveSeenGigsSnapshot,calLoaded,settings.calendarId]);
+  },[shownGigs,seenList,saveSeenGigsSnapshot,calLoaded,settings.calendarId,todayStr]);
+  // The day starts counting only once the updates bar is really on screen (on a gig day the app opens on Gig Day instead).
+  useEffect(()=>{
+    if(!changeSummary||!seenNowRef.current||showSettings||(gigDayOpen&&todaysGigs.length>0))return;
+    try{localStorage.setItem(SEEN_NEXT,JSON.stringify({day:todayStr,gigs:seenNowRef.current}));}catch{}
+    seenNowRef.current=null;
+  },[changeSummary,gigDayOpen,showSettings,todaysGigs.length]);
   const dismissChangeSummary=()=>{
     saveSeenGigsSnapshot();
     setChangeSummary(null);
@@ -6102,13 +6133,18 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // changed next time. Does nothing before there's a snapshot to patch: a
   // snapshot holding one gig would mark every other one as new.
   const markGigSeen=g=>{
-    try{
-      const lastSeen=JSON.parse(localStorage.getItem(lsKey('last_seen_gigs'))||'null');
-      if(!lastSeen) return;
-      const idx=lastSeen.findIndex(x=>String(x.id)===String(g.id));
+    const patch=list=>{
+      const idx=list.findIndex(x=>String(x.id)===String(g.id));
       const entry={id:g.id,date:g.date,time:g.time||'',venue:g.venue,status:g.status,notes:g.notes||''};
-      if(idx>=0)lastSeen[idx]=entry;else lastSeen.push(entry);
-      localStorage.setItem(lsKey('last_seen_gigs'),JSON.stringify(lastSeen));
+      if(idx>=0)list[idx]=entry;else list.push(entry);
+    };
+    try{
+      const lastSeen=JSON.parse(localStorage.getItem(SEEN)||'null');
+      if(!lastSeen) return;
+      patch(lastSeen);
+      localStorage.setItem(SEEN,JSON.stringify(lastSeen));
+      const next=JSON.parse(localStorage.getItem(SEEN_NEXT)||'null');
+      if(next){patch(next.gigs);localStorage.setItem(SEEN_NEXT,JSON.stringify(next));}
     }catch{}
   };
   const openGigPopup=g=>{
