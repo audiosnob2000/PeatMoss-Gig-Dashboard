@@ -1263,7 +1263,7 @@ test('marking myself unavailable puts it on the band calendar once, and removing
   await olive.page.locator('.cal-nav').last().click();                              // next month, so the day is never in the past
   await olive.page.locator('.cal-cell').nth(14).click();
   await olive.page.getByText('Also goes on the band\'s Google Calendar.').waitFor();
-  await olive.page.getByPlaceholder('Your name').fill('Olive');
+  await olive.page.getByPlaceholder('Who can\'t make it?').fill('Olive');
   await olive.page.getByRole('button', { name: '✕ Unavailable' }).click();
   const mark = await poll(async () => { const d = (await db.collection(`bands/${id}/unavailableDates`).get()).docs[0]; return d && d.data().onGoogle ? d.data() : null; });
   const posts = () => olive.google.calls.filter(c => c.method === 'POST');
@@ -1274,10 +1274,25 @@ test('marking myself unavailable puts it on the band calendar once, and removing
   assert.equal(posts().length, 1, 'opening the app again does not add it twice');
   await olive.page.locator('.cal-nav').last().click();
   await olive.page.locator('.cal-cell').nth(14).click();
-  await olive.page.getByText(/tap to remove/).click();
+  await olive.page.getByRole('button', { name: 'Remove Olive' }).click();
   const gone = await poll(async () => olive.google.calls.find(c => c.method === 'DELETE'));
   assert.equal(gone.eid, mark.calEventId);
   assert.equal(await poll(async () => (await db.collection(`bands/${id}/unavailableDates`).get()).empty), true);
+  noProblems();
+});
+
+test('one person can mark several bandmates off the same day, and any bandmate can undo it', async () => {
+  const { olive, mia, id } = await twoPeople();
+  const openDay = async p => { await p.page.locator('.cal-nav').last().click(); await p.page.locator('.cal-cell').nth(14).click(); };
+  await openDay(mia);
+  for (const n of ['Lauren', 'Joe', 'lauren ']) { await mia.page.getByPlaceholder('Who can\'t make it?').fill(n); await mia.page.getByRole('button', { name: '✕ Unavailable' }).click(); }
+  await openDay(olive);
+  await olive.page.locator('[data-off="Lauren"]').getByText('Marked by mia').waitFor();
+  await olive.page.locator('[data-off="Joe"]').waitFor();
+  assert.equal((await db.collection(`bands/${id}/unavailableDates`).get()).size, 2);
+  await olive.page.getByRole('button', { name: 'Remove Lauren' }).click();
+  await mia.page.locator('[data-off="Lauren"]').waitFor({ state: 'detached' });
+  assert.equal(await mia.page.locator('[data-off="Joe"]').count(), 1);
   noProblems();
 });
 

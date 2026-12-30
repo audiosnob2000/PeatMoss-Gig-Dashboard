@@ -79,7 +79,9 @@ service cloud.firestore {
       match /unavailableDates/{id} {
         allow read: if isPlayer(bandId);
         allow create: if isPlayer(bandId) && mine(request.resource.data);
-        allow update, delete: if isPlayer(bandId) && mine(resource.data);
+        // Anyone in the band can mark a bandmate off, and undo any mark. Who made it can't be changed.
+        allow update: if isPlayer(bandId) && uidUnchanged();
+        allow delete: if isPlayer(bandId);
       }
 
       // The band's charts. Everything here is the band's: any member can read and fix it, and it

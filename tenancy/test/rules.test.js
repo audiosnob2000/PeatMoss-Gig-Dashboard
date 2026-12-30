@@ -309,12 +309,14 @@ test('stage plot and settings: managers write, every paid-up member reads', asyn
   await ok(g(as('mia'), `bands/${A}/settings/stagePlot`));
 });
 
-test('availability marks: paid-up members only, and only your own', async () => {
+test('availability marks: any paid-up member can mark a bandmate and undo any mark, but not under another account', async () => {
   await ok(g(as('mia'), `bands/${A}/unavailableDates/2027-02-01__mia`));
   await ok(s(as('max'), `bands/${A}/unavailableDates/2027-02-02__max`, { date: '2027-02-02', name: 'Max', uid: 'max' }));
   await no(s(as('max'), `bands/${A}/unavailableDates/2027-02-02__mia`, { date: '2027-02-02', name: 'Mia', uid: 'mia' }));
-  await no(deleteDoc(doc(as('max'), `bands/${A}/unavailableDates/2027-02-01__mia`)));
-  await ok(deleteDoc(doc(as('mia'), `bands/${A}/unavailableDates/2027-02-01__mia`)));
+  await ok(s(as('max'), `bands/${A}/unavailableDates/2027-02-02__n_mia`, { date: '2027-02-02', name: 'Mia', uid: 'max' }));
+  await no(s(as('mia'), `bands/${A}/unavailableDates/2027-02-02__n_mia`, { date: '2027-02-02', name: 'Mia', uid: 'mia' }));
+  await ok(deleteDoc(doc(as('mia'), `bands/${A}/unavailableDates/2027-02-02__n_mia`)));
+  await ok(deleteDoc(doc(as('max'), `bands/${A}/unavailableDates/2027-02-01__mia`)));
 });
 
 test("push tokens: register your own, never read anyone's back, never register someone else's", async () => {
