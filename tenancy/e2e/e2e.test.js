@@ -1265,7 +1265,7 @@ test('marking myself unavailable puts it on the band calendar once, and removing
   await olive.page.getByText('Also goes on the band\'s Google Calendar.').waitFor();
   await olive.page.getByPlaceholder('Who can\'t make it?').fill('Olive');
   await olive.page.getByRole('button', { name: '✕ Unavailable' }).click();
-  const mark = await poll(async () => { const d = (await db.collection(`bands/${id}/unavailableDates`).get()).docs[0]; return d && d.data().onGoogle ? d.data() : null; });
+  const mark = await poll(async () => { const d = (await db.collection(`bands/${id}/unavailableDates`).get()).docs.find(x => x.data().kind !== 'name'); return d && d.data().onGoogle ? d.data() : null; });
   const posts = () => olive.google.calls.filter(c => c.method === 'POST');
   assert.equal(posts().length, 1); assert.equal(posts()[0].body.summary, 'Olive unavailable');
   assert.equal(posts()[0].body.start.date, mark.date); assert.equal(posts()[0].body.id, mark.calEventId);
@@ -1277,7 +1277,7 @@ test('marking myself unavailable puts it on the band calendar once, and removing
   await olive.page.getByRole('button', { name: 'Remove Olive' }).click();
   const gone = await poll(async () => olive.google.calls.find(c => c.method === 'DELETE'));
   assert.equal(gone.eid, mark.calEventId);
-  assert.equal(await poll(async () => (await db.collection(`bands/${id}/unavailableDates`).get()).empty), true);
+  assert.equal(await poll(async () => (await db.collection(`bands/${id}/unavailableDates`).get()).docs.every(d => d.data().kind === 'name')), true);
   noProblems();
 });
 
@@ -1289,10 +1289,18 @@ test('one person can mark several bandmates off the same day, and any bandmate c
   await openDay(olive);
   await olive.page.locator('[data-off="Lauren"]').getByText('Marked by mia').waitFor();
   await olive.page.locator('[data-off="Joe"]').waitFor();
-  assert.equal((await db.collection(`bands/${id}/unavailableDates`).get()).size, 2);
+  assert.equal((await db.collection(`bands/${id}/unavailableDates`).get()).docs.filter(d => d.data().kind !== 'name').length, 2);
   await olive.page.getByRole('button', { name: 'Remove Lauren' }).click();
   await mia.page.locator('[data-off="Lauren"]').waitFor({ state: 'detached' });
   assert.equal(await mia.page.locator('[data-off="Joe"]').count(), 1);
+  // the name stays as a button for everyone, and a bandmate can use or delete one someone else added
+  await mia.page.getByRole('button', { name: 'Lauren', exact: true }).waitFor();
+  await olive.page.getByRole('button', { name: 'Lauren', exact: true }).click();
+  await olive.page.getByRole('button', { name: '✕ Unavailable' }).click();
+  await olive.page.getByRole('button', { name: 'Remove Lauren' }).click();
+  await olive.page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await olive.page.getByRole('button', { name: 'Delete the name Lauren' }).click();
+  await mia.page.getByRole('button', { name: 'Lauren', exact: true }).waitFor({ state: 'detached' });
   noProblems();
 });
 

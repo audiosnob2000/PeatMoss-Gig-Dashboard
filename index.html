@@ -5017,6 +5017,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const [dayChoice,setDayChoice]=useState(null);
   const [unavailable,setUnavailable]=useState([]);
   const [unavailName,setUnavailName]=useState('');
+  const [editNames,setEditNames]=useState(false);
   const [marksSent,setMarksSent]=useState(0);
   const calItemsRef=useRef(null);            // everything Google Calendar held at the last sync
   const sendingMarksRef=useRef(new Map());   // unavailable marks on their way to Google
@@ -6248,21 +6249,29 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // (Older marks used the day and the account; they still show, and still count as that person being marked.)
   const markName=n=>String(n||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
   const unavailId=(date,name)=>date+'__n_'+(markName(name).replace(/ /g,'-')||encodeURIComponent(name));
-  // Names to tap instead of typing: whoever was marked before, newest first.
+  // Names to tap instead of typing, newest first. Each is kept in the same collection as the marks, under the name and with no
+  // date, so it is shared with the band and stays after the mark itself is removed. Deleting one hides it until it is used again.
+  const nameDocId=name=>'name_'+unavailId('',name);
   const knownNames=useMemo(()=>{
-    const seen=new Map();
+    const seen=new Map(),hidden=new Set(unavailable.filter(u=>u.kind==='name'&&u.hidden).map(u=>markName(u.name)));
     let last='';try{last=localStorage.getItem('pmtf_unavail_name')||'';}catch{}
-    [...unavailable].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)).map(u=>u.name).concat(last).forEach(n=>{if(n&&!seen.has(markName(n))) seen.set(markName(n),n);});
-    return [...seen.values()].slice(0,8);
+    [...unavailable].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)).map(u=>u.name).concat(last).forEach(n=>{const k=markName(n);if(n&&!hidden.has(k)&&!seen.has(k)) seen.set(k,n);});
+    return [...seen.values()];
   },[unavailable]);
+  const saveName=(name,fields)=>{
+    const ref=bc('unavailableDates').doc(nameDocId(name)),body={name,hidden:false,updatedAt:Date.now(),...fields};
+    const there=unavailable.some(u=>u.id===ref.id);
+    // Only a shortcut: if this fails, the mark itself is still saved, so there is nothing to report.
+    (there?ref.update(body):ref.set({...body,kind:'name',date:'',uid:getUserId()})).catch(()=>{});
+  };
   // The mark is saved in the app first; the effect below then puts it on Google Calendar. The Google event's id is chosen here
   // and saved with the mark, so trying again can never make a second event and any of my devices can take it off later.
   const newCalEventId=()=>'off'+Array.from(crypto.getRandomValues(new Uint8Array(13)),b=>b.toString(16).padStart(2,'0')).join('');
   const markUnavailable=(date,name)=>{
     const trimmed=(name||'').trim();
     if(!trimmed)return;
-    try{localStorage.setItem('pmtf_unavail_name',trimmed);}catch{}
     if((unavailableByDate[date]||[]).some(u=>markName(u.name)===markName(trimmed))) return;   // already marked
+    saveName(trimmed);
     const ref=bc('unavailableDates').doc(unavailId(date,trimmed));
     justMarkedRef.current.add(ref.id);
     // No Google id yet: it is claimed when the mark is sent, so a second phone writing the same mark cannot replace it.
@@ -6272,6 +6281,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     });
   };
   const unmarkUnavailable=async mark=>{
+    if(!unavailable.some(u=>u.id===nameDocId(mark.name))) saveName(mark.name,{updatedAt:mark.updatedAt||0});   // marked before names were kept
     bc('unavailableDates').doc(mark.id).delete().catch(reportWriteError('remove this unavailable mark'));
     await sendingMarksRef.current.get(mark.id);   // still on its way to Google: that job takes it off again itself
     if(!mark.calEventId) return;
@@ -6920,7 +6930,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
                 if(unpaidMode){if(hasgig)toggleUnpaidForDay(dg);return;}
                 if(dg.length===1)openGigPopup(dg[0]);
                 else if(dg.length>1)setDayPopup({date:ds,gigs:dg});
-                else{setDayChoice({date:ds});setUnavailName('');}
+                else{setDayChoice({date:ds});setUnavailName('');setEditNames(false);}
               },
               style:{padding:'5px 6px',borderRadius:10,cursor:'pointer',overflow:'hidden',
                 background:allCancelled?'#FEE2E2':hasWedding?'#E6E3FD':hasPrivate?'#CFEBFA':hasgig?'#D3F1E5':'transparent',
@@ -7653,8 +7663,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
             style:{padding:'8px 14px',borderRadius:8,border:'1px solid #FCD34D',background:'#FEF3C7',color:'#92400E',fontWeight:600,cursor:unavailName.trim()?'pointer':'not-allowed',fontSize:13,whiteSpace:'nowrap'}},'✕ Unavailable')
         ),
         (names=>names.length>0&&e('div',{style:{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}},
-          names.map(n=>e('button',{key:n,onClick:()=>setUnavailName(n),style:{minHeight:34,padding:'0 13px',borderRadius:99,border:'1px solid #dfe4e8',background:markName(n)===markName(unavailName)?'#FEF3C7':'#fff',color:'#374151',fontSize:13,cursor:'pointer',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},n)))
-        )(knownNames.filter(n=>!(unavailableByDate[dayChoice.date]||[]).some(u=>markName(u.name)===markName(n)))),
+          names.map(n=>e('button',{key:n,onClick:()=>editNames?saveName(n,{hidden:true}):setUnavailName(n),'aria-label':editNames?'Delete the name '+n:n,style:{minHeight:34,padding:'0 13px',borderRadius:99,border:'1px solid '+(editNames?'#FCA5A5':'#dfe4e8'),background:!editNames&&markName(n)===markName(unavailName)?'#FEF3C7':'#fff',color:editNames?'#B91C1C':'#374151',fontSize:13,cursor:'pointer',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},editNames?n+'  ✕':n)),
+          e('button',{onClick:()=>setEditNames(v=>!v),style:{minHeight:34,padding:'0 8px',border:'none',background:'none',color:theme.primary,fontWeight:600,fontSize:13,cursor:'pointer'}},editNames?'Done':'Edit'))
+        )(knownNames.filter(n=>!(unavailableByDate[dayChoice.date]||[]).some(u=>markName(u.name)===markName(n))).slice(0,10)),
         settings.calendarId&&e('div',{style:{fontSize:11.5,color:'#6b7280',textAlign:'center',marginTop:9}},
           googleAccessToken?'Also goes on the band\'s Google Calendar.':'Saves in the app only. Connect Google in Settings to put it on the calendar too.')
       )
