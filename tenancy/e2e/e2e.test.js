@@ -1153,6 +1153,22 @@ async function trashGigsAndSets() {
   noProblems();
 }
 
+test('trash: a gig deleted while my app was closed is gone when I open it, even from the list kept on my device', async () => {
+  const { mia, id, oliveUid } = await twoPeople();
+  const gone = { venue: 'Gone While Closed', date: inDays(9), time: '7 PM', type: 'bar', status: 'confirmed' }, mine = { ...gone, id: 'only-here', venue: 'Only On My Phone', date: inDays(10) };
+  await db.doc(`bands/${id}/gigs/kept`).set({ ...gone, venue: 'Kept Venue', date: inDays(11) });
+  for (const [k, cal] of [['app', false], ['cal', true]]) await db.doc(`bands/${id}/gigs/${k}`).set({ ...gone, fromCalendar: cal, deletedAt: Date.now(), deletedBy: oliveUid });
+  // the list a phone still holds from before: both deleted gigs, and one that was never deleted anywhere
+  await mia.page.addInitScript(([key, list]) => { if (sessionStorage.getItem('seeded')) return; sessionStorage.setItem('seeded', '1'); localStorage.setItem(key, JSON.stringify(list)); },
+    [`pmtf_b_${id}_gigs`, [{ ...gone, id: 'app' }, { ...gone, id: 'cal', fromCalendar: true }, mine]]);
+  await mia.page.reload();
+  await tab(mia, 'Shows');
+  await mia.page.getByText('Kept Venue').first().waitFor();
+  await mia.page.getByText('Only On My Phone').first().waitFor();
+  assert.equal(await mia.page.getByText('Gone While Closed').count(), 0);
+  noProblems();
+});
+
 // A pretend Google Calendar: records what the app sends and answers the way Google does, so the
 // "put it back on the calendar" paths can be exercised without a real Google account.
 async function fakeGoogle(p, { token = true } = {}) {
