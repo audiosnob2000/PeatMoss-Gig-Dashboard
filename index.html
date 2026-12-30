@@ -5017,6 +5017,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const [dayChoice,setDayChoice]=useState(null);
   const [unavailable,setUnavailable]=useState([]);
   const [unavailName,setUnavailName]=useState('');
+  const calItemsRef=useRef(null);            // everything Google Calendar held at the last sync
+  const sendingMarksRef=useRef(new Map());   // unavailable marks on their way to Google
+  const justMarkedRef=useRef(new Set());     // marks made just now: only these say so if Google refuses
   const [googleAccessToken,setGoogleAccessToken]=useState(()=>loadStoredGoogleAuth().token);
   const [googleTokenExpiresAt,setGoogleTokenExpiresAt]=useState(()=>loadStoredGoogleAuth().expiresAt);
   const [googleAuthError,setGoogleAuthError]=useState('');
@@ -5976,6 +5979,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         setCalSyncing(false);
         return;
       }
+      calItemsRef.current=items;
       if(savedBefore) setCalLoaded(true);
       if(!items.length&&!silent) alert('No events found on that calendar for this year.');
       {
@@ -6240,15 +6244,89 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const gigsByDate=useMemo(()=>{const m={};(settings.showPast?shownGigs:shownGigs.filter(g=>g.date>=todayStr||unpaidGigIds.includes(g.id))).forEach(g=>{if(!m[g.date])m[g.date]=[];m[g.date].push(g);});return m;},[shownGigs,settings.showPast,unpaidGigIds,todayStr]);
   const unavailableByDate=useMemo(()=>{const m={};unavailable.forEach(u=>{if(!m[u.date])m[u.date]=[];m[u.date].push(u);});return m;},[unavailable]);
   const unavailId=date=>date+'__'+getUserId();
+  // The mark is saved in the app first; the effect below then puts it on Google Calendar. The Google event's id is chosen here
+  // and saved with the mark, so trying again can never make a second event and any of my devices can take it off later.
+  const newCalEventId=()=>'off'+Array.from(crypto.getRandomValues(new Uint8Array(13)),b=>b.toString(16).padStart(2,'0')).join('');
   const markUnavailable=(date,name)=>{
     const trimmed=(name||'').trim();
     if(!trimmed)return;
     try{localStorage.setItem('pmtf_unavail_name',trimmed);}catch{}
-    bc('unavailableDates').doc(unavailId(date)).set({date,name:trimmed,uid:getUserId(),updatedAt:Date.now()}).catch(reportWriteError('mark you unavailable'));
+    justMarkedRef.current.add(unavailId(date));
+    bc('unavailableDates').doc(unavailId(date)).set({date,name:trimmed,uid:getUserId(),updatedAt:Date.now(),calEventId:newCalEventId()}).catch(reportWriteError('mark you unavailable'));
   };
-  const unmarkUnavailable=date=>{
+  const unmarkUnavailable=async date=>{
+    const mark=unavailable.find(u=>u.id===unavailId(date));
     bc('unavailableDates').doc(unavailId(date)).delete().catch(reportWriteError('remove your unavailable mark'));
+    if(!mark||!mark.calEventId) return;
+    await sendingMarksRef.current.get(mark.id);   // still on its way to Google: let it land, then take it off
+    saveMarksToTakeOff([...marksToTakeOff(),mark.calEventId]);
+    if(await takeMarksOffGoogle()||!mark.onGoogle) return;
+    alert('Removed in the app, but it\'s still on Google Calendar'+(googleAccessToken?' because Google could not be reached':' because you\'re not signed in to Google on this device')+'.\n\nThe app will take it off the next time it opens here with Google connected.');
   };
+  // Marks taken off in the app whose Google event still has to go (no connection or not signed in at the time).
+  const marksToTakeOff=()=>{try{return JSON.parse(localStorage.getItem(lsKey('unavail_cal_del'))||'[]');}catch{return [];}};
+  const saveMarksToTakeOff=ids=>{try{localStorage.setItem(lsKey('unavail_cal_del'),JSON.stringify([...new Set(ids)]));}catch{}};
+  const calendarRequest=async(method,id,body)=>{
+    const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(settings.calendarId)}/events`;
+    const send=t=>fetch(id?base+'/'+encodeURIComponent(id):base,{method,headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+    try{
+      const token=await currentGoogleToken();
+      if(!token) return {ok:false,status:0,error:'Google sign-in needs renewing, or there is no connection.'};
+      let res=await send(token);
+      if(res.status===401){const renewed=await refreshGoogleToken();if(renewed) res=await send(renewed);}
+      const error=res.ok?'':((await res.json().catch(()=>({}))).error?.message||('HTTP '+res.status));
+      return {ok:res.ok,status:res.status,error};
+    }catch{return {ok:false,status:0,error:'Could not reach Google Calendar.'};}
+  };
+  // True when nothing is left to take off.
+  const takeMarksOffGoogle=async()=>{
+    if(!marksToTakeOff().length) return true;
+    if(!googleAccessToken||!settings.calendarId) return false;
+    for(const id of marksToTakeOff()){
+      const r=await calendarRequest('DELETE',id);
+      if(r.ok||r.status===404||r.status===410) saveMarksToTakeOff(marksToTakeOff().filter(x=>x!==id));   // gone, or never got there
+    }
+    return !marksToTakeOff().length;
+  };
+  // Someone may already have typed "Joe unavailable" into Google for that day; a second one would only be clutter.
+  const alreadyNoted=u=>(calItemsRef.current||[]).some(ev=>{
+    const t=' '+String(ev.summary||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+    const start=ev.start?.date||(ev.start?.dateTime||'').slice(0,10),end=ev.end?.date||'';
+    if(ev.status==='cancelled'||/^off[0-9a-f]{26}$/.test(ev.id)) return false;   // one the app made, perhaps since removed
+    return (start===u.date||(start<u.date&&end>u.date))&&!t.startsWith(' check ')
+      &&t.includes(' '+u.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ')&&/ (unavailable|not available|off) /.test(t);
+  });
+  const putMarkOnGoogle=async u=>{
+    const ref=bc('unavailableDates').doc(u.id);
+    let id=u.calEventId;
+    if(alreadyNoted(u)){ await ref.update({onGoogle:true,calEventId:null}); return; }
+    if(!id){   // marked before the app did this: two of my devices may get here at once, so they must agree on one id
+      await db.runTransaction(async tx=>{
+        const snap=await tx.get(ref);
+        if(!snap.exists) return;
+        id=snap.data().calEventId||newCalEventId();
+        if(!snap.data().calEventId) tx.set(ref,{...snap.data(),calEventId:id});
+      });
+      if(!id) return;
+    }
+    const next=new Date(u.date+'T12:00:00Z');next.setUTCDate(next.getUTCDate()+1);
+    const r=await calendarRequest('POST',null,{id,summary:u.name+' unavailable',description:'Marked in Gig Dashboard',transparency:'transparent',
+      start:{date:u.date},end:{date:next.toISOString().slice(0,10)}});
+    if(r.ok||r.status===409){ await ref.update({onGoogle:true}); return; }   // 409: it is already there from an earlier try
+    if(justMarkedRef.current.has(u.id)) alert('You\'re marked unavailable in the app, but it couldn\'t go on Google Calendar yet. The app will try again next time it opens.\n\nReason: '+r.error);
+  };
+  // Puts my own upcoming marks that are not on Google yet there, and finishes any removals. Runs when a mark changes, when Google
+  // is connected, and after every calendar sync, so one made with no signal gets there later.
+  useEffect(()=>{
+    if(!googleAccessToken||!settings.calendarId) return;
+    takeMarksOffGoogle();
+    unavailable.forEach(u=>{
+      if(u.uid!==getUserId()||u.onGoogle||u.date<todayStr||!u.name||sendingMarksRef.current.has(u.id)) return;
+      if(!u.calEventId&&!calItemsRef.current) return;   // an older mark waits until the calendar has been read
+      const job=putMarkOnGoogle(u).catch(()=>{}).then(()=>{sendingMarksRef.current.delete(u.id);justMarkedRef.current.delete(u.id);});
+      sendingMarksRef.current.set(u.id,job);
+    });
+  },[unavailable,googleAccessToken,settings.calendarId,lastSynced,todayStr]);
 
   // "What's changed since you were last here" banner. There's no per-gig
   // timestamp to compare against (calendar-sourced gigs in particular never
@@ -7539,7 +7617,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
                 style:{flex:1,padding:'8px 10px',border:'1px solid #FCD34D',borderRadius:8,fontSize:13}}),
               e('button',{onClick:()=>{markUnavailable(dayChoice.date,unavailName);setDayChoice(null);},disabled:!unavailName.trim(),
                 style:{padding:'8px 14px',borderRadius:8,border:'1px solid #FCD34D',background:'#FEF3C7',color:'#92400E',fontWeight:600,cursor:unavailName.trim()?'pointer':'not-allowed',fontSize:13,whiteSpace:'nowrap'}},'✕ Unavailable')
-            )
+            ),
+        settings.calendarId&&e('div',{style:{fontSize:11.5,color:'#6b7280',textAlign:'center',marginTop:9}},
+          googleAccessToken?'Also goes on the band\'s Google Calendar.':'Saves in the app only. Connect Google in Settings to put it on the calendar too.')
       )
     ),
 

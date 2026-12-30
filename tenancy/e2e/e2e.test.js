@@ -1188,6 +1188,10 @@ async function fakeGoogle(p, { token = true } = {}) {
       g.events.push({ id, summary: b.summary, location: b.location, description: b.description, start: { date: b.start.date }, end: { date: b.end.date }, status: 'confirmed' });
       return json(route, 200, { id });
     }
+    if (m === 'DELETE') {
+      const eid = decodeURIComponent(req.url().split('/events/')[1]); g.calls.push({ method: m, url: req.url(), eid });
+      return route.fulfill({ status: 204, headers: cors });
+    }
     if (m === 'GET') {
       const id = decodeURIComponent((req.url().match(/\/calendars\/([^/]+)\/events/) || [])[1] || '');
       g.lookups.push(id);
@@ -1249,6 +1253,31 @@ test('a show typed only into Google Calendar gets a saved copy (so reminders cov
   assert.equal(saved.venue, 'Google Only'); assert.equal(saved.date, inDays(5)); assert.equal(saved.fromCalendar, true);
   assert.deepEqual((await db.collection(`bands/${id}/gigs`).get()).docs.map(d => d.id).sort(), ['g1', 'oldgig1']);
   assert.ok((await db.doc(`bands/${id}/gigs/oldgig1`).get()).data().deletedAt);
+  noProblems();
+});
+
+test('marking myself unavailable puts it on the band calendar once, and removing it takes it off', async () => {
+  const { olive, id } = await ownerWithTrashedGig({ google: true });
+  await olive.page.getByRole('button', { name: /Back/ }).click(); await inApp(olive);
+  await olive.page.reload(); await inApp(olive);
+  await olive.page.locator('.cal-nav').last().click();                              // next month, so the day is never in the past
+  await olive.page.locator('.cal-cell').nth(14).click();
+  await olive.page.getByText('Also goes on the band\'s Google Calendar.').waitFor();
+  await olive.page.getByPlaceholder('Your name').fill('Olive');
+  await olive.page.getByRole('button', { name: '✕ Unavailable' }).click();
+  const mark = await poll(async () => { const d = (await db.collection(`bands/${id}/unavailableDates`).get()).docs[0]; return d && d.data().onGoogle ? d.data() : null; });
+  const posts = () => olive.google.calls.filter(c => c.method === 'POST');
+  assert.equal(posts().length, 1); assert.equal(posts()[0].body.summary, 'Olive unavailable');
+  assert.equal(posts()[0].body.start.date, mark.date); assert.equal(posts()[0].body.id, mark.calEventId);
+  assert.match(posts()[0].url, /band-cal%40group\.calendar\.google\.com/);
+  await olive.page.reload(); await inApp(olive); await olive.page.waitForTimeout(800);
+  assert.equal(posts().length, 1, 'opening the app again does not add it twice');
+  await olive.page.locator('.cal-nav').last().click();
+  await olive.page.locator('.cal-cell').nth(14).click();
+  await olive.page.getByText(/tap to remove/).click();
+  const gone = await poll(async () => olive.google.calls.find(c => c.method === 'DELETE'));
+  assert.equal(gone.eid, mark.calEventId);
+  assert.equal(await poll(async () => (await db.collection(`bands/${id}/unavailableDates`).get()).empty), true);
   noProblems();
 });
 
