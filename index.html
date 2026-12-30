@@ -212,6 +212,22 @@ function isSameShow(g,c){
   const a=words(c),b=words(g);
   return g.date===c.date&&!!a.trim()&&!!b.trim()&&(a.includes(b)||b.includes(a))&&startsAgree(g.time,c.time)&&(g.status==='cancelled')===(c.status==='cancelled');
 }
+// Every device keeps its own list of gigs so the app opens with no signal. A gig deleted on another device while this one was
+// closed would stay in that list for good, so the list is checked against what the band has in Recently deleted.
+// saved: the band's gigs now. trash: the deleted ones ({id, item}). fresh: ids in the trash that were not there at the last look.
+// A gig the band still has is never touched, nor is one that is only on this device and was never deleted anywhere. One that
+// came from Google Calendar goes only when its deletion is news; after that the calendar sync decides.
+function withoutTrashed(gigs,saved,trash,fresh){
+  if(!trash.length) return gigs;
+  const have=new Set(saved.map(g=>String(g.id))),ids=new Set(trash.map(t=>String(t.id)));
+  const next=gigs.filter(g=>{
+    const id=String(g.id);
+    if(have.has(id)) return true;
+    if(g.fromCalendar) return !fresh.has(id);
+    return !ids.has(id)&&!trash.some(t=>isSameShow(g,t.item));
+  });
+  return next.length===gigs.length?gigs:next;
+}
 function combineDoubles(gigs,calIds){
   const onCal=g=>calIds.size?calIds.has(String(g.id)):!!g.fromCalendar;
   const main=gigs.filter(onCal);
@@ -4363,6 +4379,8 @@ function App(){
   const replaceSongFileInputRef=useRef(null);
   const firestoreGigIdsRef=useRef(new Set());
   const savedGigsRef=useRef(null);          // the band's saved gigs as last loaded; null until then
+  const trashedGigsRef=useRef([]);          // the band's deleted shows, from Recently deleted
+  const seenTrashRef=useRef(new Set());     // the ones already taken off this device's list
   const goneFromCalendarRef=useRef(new Set());   // shows Google no longer has: their saved copies are not shown
   const syncRef=useRef(null);
   const deletedIdsRef=useRef(new Set());   // shows deleted since the app opened: a calendar answer already on its way must not save them again
@@ -4741,6 +4759,20 @@ function App(){
     db.collection('recentlyDeleted').where('deletedAt','<=',Date.now()-TRASH_DAYS*86400000).get()
       .then(snap=>snap.docs.forEach(d=>d.ref.delete().catch(()=>{}))).catch(()=>{});
   },[authUser]);
+  // Takes shows deleted on another device off this one. Runs whenever either list changes, once both are here.
+  const dropTrashedGigs=()=>{
+    const saved=savedGigsRef.current,trash=trashedGigsRef.current;
+    if(!saved) return;
+    const fresh=new Set(trash.map(t=>String(t.id)).filter(id=>!seenTrashRef.current.has(id)));
+    // The two lists arrive separately: a deleted show still in the saved list stays news until that list catches up.
+    const have=new Set(saved.map(g=>String(g.id)));
+    seenTrashRef.current=new Set(trash.map(t=>String(t.id)).filter(id=>!have.has(id)));
+    setGigs(p=>withoutTrashed(p,saved,trash,fresh));
+  };
+  useEffect(()=>db.collection('recentlyDeleted').where('deletedAt','>',Date.now()-TRASH_DAYS*86400000).onSnapshot(snap=>{
+    trashedGigsRef.current=snap.docs.map(d=>d.data()).filter(r=>r.kind==='gigs').map(r=>({id:r.itemId,item:r.item||{}}));
+    dropTrashedGigs();
+  },()=>{}),[]);
   // Live-sync gigs from Firestore so every device sees gigs added on any
   // other device instantly, whether or not that device is signed into
   // Google. This runs alongside (never in place of) the Google Calendar
@@ -4783,6 +4815,7 @@ function App(){
         });
         return Array.from(byId.values());
       });
+      dropTrashedGigs();
     },onDbError);
     return unsub;
   },[]);
