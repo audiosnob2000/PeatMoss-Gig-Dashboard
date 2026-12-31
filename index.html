@@ -235,6 +235,7 @@ function combineDoubles(gigs,calIds){
     const k=String(m.id),merged=into.get(k)||{...m};
     ['time','location','notes'].forEach(f=>{if(!merged[f]&&c[f]) merged[f]=c[f];});
     if(c.selfPA) merged.selfPA=true;
+    if(merged.setlistId==null&&c.setlistId) merged.setlistId=c.setlistId;
     into.set(k,merged);
     copies.set(k,[...(copies.get(k)||[]),c.id]);
   });
@@ -2592,7 +2593,83 @@ async function trySharePhotoFile(src,name){
   }
 }
 
-function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
+// ---- A show's set list ----
+// A gig holds only the id of a set (setlistId), so a change to the set shows on every gig that uses it. '' means someone took it off.
+const setSummary=sl=>sl.type==='charts'?chartsSetlistSummary(sl).replace(' · built from your charts',''):({image:'Photo',html:'Web page',link:'Link',file:'File'}[sl.type]||'Typed list');
+const keepSetlist=g=>g.setlistId!=null?{setlistId:g.setlistId}:{};
+const setText=theme=>theme.headerSoft?'#1a1a2e':theme.primary;
+function SetPicker({setlists,value,theme,onPick,onBuild,onClose}){
+  return e('div',{className:'overlay',onClick:ev=>{ev.stopPropagation();onClose();}},
+    e('div',{className:'modal',role:'dialog','aria-label':'Pick a set list',style:{maxWidth:360},onClick:ev=>ev.stopPropagation()},
+      e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}},
+        e('span',{style:{fontSize:16,fontWeight:600}},'Pick a set list'),
+        e('button',{type:'button','aria-label':'Close set lists',onClick:onClose,style:{border:'none',background:'none',fontSize:20,color:'#6b7280',padding:'0 4px'}},'×')),
+      setlists.length===0?e('div',{style:{fontSize:13,color:'#4b5563',lineHeight:1.45}},'No set lists yet. Build one from your charts here, or add a photo or file under Charts/Sets.')
+        :e('div',{style:{border:'1px solid #e5e7eb',borderRadius:12,overflow:'hidden'}},setlists.map((sl,i)=>{
+          const on=sl.id===value;
+          return e('div',{key:sl.id,role:'button','aria-pressed':on,'data-set':sl.id,onClick:()=>onPick(sl.id),
+              style:{display:'flex',alignItems:'center',gap:8,padding:'11px 13px',borderTop:i?'1px solid #e5e7eb':'none',background:on?theme.pale:'#fff',cursor:'pointer'}},
+            e('div',{style:{flex:1,minWidth:0}},
+              e('div',{style:{fontSize:14,fontWeight:600,color:'#111827',overflowWrap:'anywhere'}},sl.name),
+              e('div',{style:{fontSize:12,color:'#6b7280',marginTop:1}},setSummary(sl))),
+            on&&e('span',{style:{color:setText(theme),fontWeight:700}},'✓'));
+        })),
+      e('button',{type:'button',onClick:onBuild,style:{width:'100%',padding:'10px 0',marginTop:10,borderRadius:10,border:'1px solid #d1d5db',background:'#fff',fontWeight:600,fontSize:14,color:setText(theme)}},'+ Build a new set list'),
+      value&&e('button',{type:'button',onClick:()=>onPick(''),style:{display:'block',margin:'8px auto 0',padding:'8px 12px',border:'none',background:'none',fontSize:13,color:'#6b7280'}},'No set list for this gig')));
+}
+// The set list box on the gig form and the gig pop-up. onOpen, when given, shows the set itself when its name is tapped.
+function SetRow({setlists,value,theme,onPick,onBuild,onOpen,emptyNote}){
+  const [open,setOpen]=useState(false);
+  const sl=value?setlists.find(x=>x.id===value):null;
+  const change=()=>setOpen(true);
+  return e(React.Fragment,null,
+    e('div',{'data-setrow':'',onClick:sl&&onOpen?()=>onOpen(sl):change,
+        style:{display:'flex',alignItems:'center',gap:10,padding:'9px 6px 9px 12px',borderRadius:10,cursor:'pointer',border:sl?'1px solid '+theme.mid:'1px dashed #9fb0b5',background:sl?theme.pale:'#fff'}},
+      e('span',{style:{fontSize:17}},'🎵'),
+      e('div',{style:{flex:1,minWidth:0}},
+        e('div',{style:{fontSize:14,fontWeight:600,color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},sl?sl.name:'Add a set list'),
+        e('div',{style:{fontSize:12,color:'#4b5563',marginTop:1}},sl?setSummary(sl):value?'The one picked before was deleted':emptyNote)),
+      e('button',{type:'button',onClick:ev=>{ev.stopPropagation();change();},style:{border:'none',background:'none',padding:'8px',fontSize:13,fontWeight:600,color:setText(theme),flexShrink:0,cursor:'pointer'}},sl?'Change':'Choose ›')),
+    open&&e(SetPicker,{setlists,value:sl?value:'',theme,onClose:()=>setOpen(false),
+      onPick:id=>{setOpen(false);onPick(id);},onBuild:()=>{setOpen(false);onBuild(onPick);}}));
+}
+// Tonight's set on Gig Day: the songs, and a button that opens the first chart in Perform mode.
+function TonightSet({gig,setlists,songs,theme,onPick,onBuild,onOpen,onPerform}){
+  const [open,setOpen]=useState(false),[tab,setTab]=useState(0),[all,setAll]=useState(false);
+  const sl=gig.setlistId?setlists.find(x=>x.id===gig.setlistId):null;
+  const sets=sl&&sl.type==='charts'?(sl.sets||[]):[];
+  const si=Math.min(tab,Math.max(0,sets.length-1));
+  const list=((sets[si]&&sets[si].songs)||[]).map((id,pos)=>({id,pos,song:songs.find(x=>x.id===id)}));
+  const first=list.find(x=>x.song),shown=all?list:list.slice(0,5);
+  const big={width:'100%',padding:'11px 0',borderRadius:9,fontWeight:650,fontSize:14,cursor:'pointer'};
+  const solid={...big,border:'none',background:theme.mid,color:theme.midText||'#fff'};
+  return e(GigDayCard,{icon:'🎵',title:"Tonight's set",theme,action:sl?'Change ›':undefined,onAction:()=>setOpen(true)},
+    e('div',{'data-tonight':''},
+      !sl?e(React.Fragment,null,
+          e('div',{style:{fontSize:13,color:'#4b5563',marginBottom:9}},gig.setlistId?'The set list picked for this show was deleted.':'No set list picked for this show.'),
+          e('button',{onClick:()=>setOpen(true),style:{...big,border:'1px solid #d1d5db',background:'#fff',color:setText(theme)}},'Pick a set list'))
+      :e(React.Fragment,null,
+          e('div',{style:{display:'flex',alignItems:'baseline',flexWrap:'wrap',columnGap:8,marginBottom:9}},
+            e('span',{style:{fontSize:15,fontWeight:700,overflowWrap:'anywhere'}},sl.name),
+            e('span',{style:{fontSize:12,color:'#6b7280'}},setSummary(sl))),
+          sl.type!=='charts'?e('button',{onClick:()=>onOpen(sl),style:solid},'Open set list')
+          :e(React.Fragment,null,
+              sl.structure!=='flat'&&sets.length>1&&e('div',{style:{display:'flex',gap:6,marginBottom:7,overflowX:'auto'}},sets.map((x,i)=>
+                e('button',{key:i,'aria-pressed':i===si,onClick:()=>{setTab(i);setAll(false);},
+                  style:{flexShrink:0,padding:'7px 13px',borderRadius:99,fontSize:12.5,fontWeight:600,cursor:'pointer',border:'1px solid '+(i===si?theme.mid:'#e5e7eb'),background:i===si?theme.pale:'#fff',color:i===si?setText(theme):'#6b7280'}},
+                  'Set '+(i+1)+' · '+(x.songs||[]).length))),
+              list.length===0&&e('div',{style:{fontSize:13,color:'#4b5563',padding:'4px 0'}},'No songs in this set yet.'),
+              shown.map(x=>e('div',{key:x.pos,onClick:x.song?()=>onPerform(sl,si,x.pos,x.song):undefined,
+                  style:{display:'flex',alignItems:'center',gap:10,fontSize:13.5,minHeight:36,borderBottom:'1px solid #f0f2f2',cursor:x.song?'pointer':'default',opacity:x.song?1:.55}},
+                e('span',{style:{width:18,color:'#6b7280',textAlign:'right',flexShrink:0}},x.pos+1),
+                e('span',{style:{flex:1,minWidth:0,fontWeight:500,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},x.song?x.song.name:'(chart removed from your library)'),
+                x.song&&x.song.key&&e('span',{style:{color:setText(theme),fontWeight:700}},x.song.key))),
+              list.length>5&&e('button',{onClick:()=>setAll(v=>!v),style:{display:'block',width:'100%',padding:'9px 0',border:'none',background:'none',fontSize:12.5,fontWeight:600,color:setText(theme),cursor:'pointer'}},all?'Show fewer':'Show all '+list.length+' songs'),
+              first&&e('button',{onClick:()=>onPerform(sl,si,first.pos,first.song),style:{...solid,marginTop:list.length>5?0:10}},'▶  Start '+(sl.structure!=='flat'&&sets.length>1?'set '+(si+1):'the set')))),
+      open&&e(SetPicker,{setlists,value:sl?gig.setlistId:'',theme,onClose:()=>setOpen(false),
+        onPick:id=>{setOpen(false);setTab(0);setAll(false);onPick(gig,id);},onBuild:()=>{setOpen(false);onBuild(id=>onPick(gig,id));}})));
+}
+function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked,setlists,theme,onBuildSet}){
   // A new gig starts with the time and length of the last one added here.
   const [usual]=useState(()=>loadUsualTime());
   const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:!gig?.id&&usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
@@ -2693,6 +2770,8 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked}){
           )
         )
       ),
+      e('label',null,'Set list'),
+      e(SetRow,{setlists,value:form.setlistId,theme,emptyNote:'Optional. You can add it later.',onPick:id=>set('setlistId',id),onBuild:onBuildSet}),
       e('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:16,paddingTop:14,borderTop:'1px solid #e5e7eb'}},
         e('div',null,
           e('div',{style:{fontSize:14,color:'#111827'}},'🔊 We\'re bringing the PA'),
@@ -3961,7 +4040,7 @@ function OfflineChip(){
   return e('span',{role:'status',title:'No connection. Showing the copy saved on this phone.',
     style:{background:'#FFB020',color:'#3d2600',borderRadius:99,fontSize:9.5,fontWeight:800,letterSpacing:'0.04em',padding:'3px 8px',textTransform:'uppercase',whiteSpace:'nowrap',lineHeight:1.2}},'Offline');
 }
-function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid,mileageLog,openMapsChooser,travelModalsProps,members,onToggleItem,gigDayLists,onSetGigDayLists,nextGigAfterToday,onClose}){
+function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid,mileageLog,openMapsChooser,travelModalsProps,members,onToggleItem,gigDayLists,onSetGigDayLists,nextGigAfterToday,setProps,onClose}){
   // Which packing lists to show. Until the person chooses, all of them (as before). Their choice is remembered and can be
   // changed any time from "Choose lists"; ticking every box goes back to "all", so lists added later show up by themselves.
   const [pickOpen,setPickOpen]=useState(false);
@@ -4014,6 +4093,7 @@ function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds
             )
           )
         ),
+        e(TonightSet,{gig,theme,...setProps}),
         gig.location&&e(GigDayCard,{icon:'📍',title:'Getting there',theme},
           e('div',{style:{fontSize:13,marginBottom:9}},gig.location),
           e('div',{style:{display:'flex',gap:7}},
@@ -5413,10 +5493,15 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
               // app, not on Calendar — those need to actually reach every
               // device live via Firestore, the same as any other gig, or a
               // note typed on one phone is stuck there forever.
-              byId.set(String(rg.id),{...existing,notes:rg.notes,type:rg.type,status:rg.status,selfPA:rg.selfPA});
+              byId.set(String(rg.id),{...existing,notes:rg.notes,type:rg.type,status:rg.status,selfPA:rg.selfPA,...keepSetlist(rg)});
             }
           }
-          else if(!localCal.some(cg=>dedupeKey(cg)===dedupeKey(rg)&&startsAgree(cg.time,rg.time))) byId.set(String(rg.id),rg);
+          else{
+            const twin=localCal.find(cg=>dedupeKey(cg)===dedupeKey(rg)&&startsAgree(cg.time,rg.time));
+            if(!twin) byId.set(String(rg.id),rg);
+            // The set picked on the app's own copy goes with the calendar entry that is shown instead of it.
+            else if(rg.setlistId&&byId.get(String(twin.id)).setlistId==null) byId.set(String(twin.id),{...byId.get(String(twin.id)),setlistId:rg.setlistId});
+          }
         });
         return Array.from(byId.values());
       });
@@ -5817,6 +5902,15 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     setHighlightedGigIds(prev=>{const next=new Set(prev);next.delete(String(g.id));return next;});
     closeModal();
   };
+  // Picking a set touches only that one thing: nothing goes to Google, and a note a bandmate is saving right now is left alone.
+  const setGigSetlist=(g,setlistId)=>{
+    setGigs(p=>p.map(x=>x.id===g.id?{...x,setlistId}:x));
+    const ref=bc('gigs').doc(String(g.id)),failed=reportWriteError('save the set list for this gig');
+    if((savedGigsRef.current||[]).some(x=>String(x.id)===String(g.id))){ref.update({setlistId}).catch(failed);return;}
+    const{id:_i,...body}=g;   // only on Google Calendar so far: this is its first saved copy
+    ref.set({...body,setlistId}).catch(failed);
+    dropCopies(g.id);
+  };
   const deleteGig=async id=>{
     if(deletingRef.current.has(id)) return;
     deletingRef.current.add(id);
@@ -6047,8 +6141,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           const prevById=new Map(prev.map(g=>[String(g.id),g]));
           const mergedCalGigs=calGigs.map(cg=>{
             const existing=prevById.get(String(cg.id));
-            if(!existing)return cg;
-            return{...cg,notes:existing.notes,type:existing.type,status:existing.status,selfPA:existing.selfPA};
+            const copy=prev.find(g=>!g.fromCalendar&&g.setlistId&&calMatch(g)===cg);
+            if(!existing)return copy?{...cg,setlistId:copy.setlistId}:cg;
+            return{...cg,notes:existing.notes,type:existing.type,status:existing.status,selfPA:existing.selfPA,...keepSetlist(copy||{}),...keepSetlist(existing)};
           });
           return [...prev.filter(g=>!g.fromCalendar&&!calMatch(g)),...mergedCalGigs];
         });
@@ -6616,15 +6711,18 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     setEditingSetlistId(null);setAddingSetlist(false);
     setChartBuilder({mode:'edit',id:sl.id,name:sl.name,structure:sl.structure,sets:sl.sets});
   };
+  const buildSetFor=onSaved=>setChartBuilder({mode:'new',name:'',structure:'sets',sets:[],onSaved});
+  const openSet=sl=>{if(sl.type==='charts'){setViewingChartSetlist(sl);setChartSetlistTab(0);}else setViewingSetlist(sl);};
   const saveChartsSetlist=(name,cleanedSets)=>{
     const isEdit=chartBuilder&&chartBuilder.mode==='edit';
     const now=new Date();
     const finalName=(name||'').trim()||`${MONTHS[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`;
     const id=isEdit?chartBuilder.id:'sl'+Date.now();
-    const structureToSave=isEdit?chartBuilder.structure:chartSetStructure;
+    const structureToSave=isEdit||chartBuilder.onSaved?chartBuilder.structure:chartSetStructure;
     bc('setlists').doc(id).set({name:finalName,type:'charts',structure:structureToSave,sets:cleanedSets,updatedAt:todayStr},{merge:true})
       .catch(()=>alert('Could not save — check your connection and try again.'));
     setChartBuilder(null);
+    if(chartBuilder.onSaved){chartBuilder.onSaved(id);return;}   // built from a gig: it goes on that gig
     resetSetlistForm();
     setSongsSubView('sets');
   };
@@ -6820,7 +6918,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     const ctx=performCtx;
     performShiftRef.current={};
     setViewingSong(null);setPerformCtx(null);setPerformEnded(false);
-    if(ctx){const sl=setlists.find(x=>x.id===ctx.setlistId);if(sl){setViewingChartSetlist(sl);setChartSetlistTab(ctx.si);}}
+    if(ctx&&!ctx.fromGigDay){const sl=setlists.find(x=>x.id===ctx.setlistId);if(sl){setViewingChartSetlist(sl);setChartSetlistTab(ctx.si);}}
   };
   const performBpm=(()=>{
     if(!liveViewingSong)return 0;
@@ -6836,12 +6934,260 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
 
   const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
-  if(gigDayOpen&&todaysGigs.length>0)return e(GigDayScreen,{
+  // Opening, building and performing sets works the same from the main page and from Gig Day, so both screens include this.
+  const setViewers=e(React.Fragment,null,
+    viewingSetlist&&e('div',{onClick:()=>setViewingSetlist(null),className:'overlay'},
+      e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
+        e('div',{className:'no-print',style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
+          e('button',{onClick:()=>setViewingSetlist(null),style:{flex:1,padding:'9px 0'}},'Close'),
+          e('button',{onClick:async()=>{
+              if(viewingSetlist.type==='text'){
+                const handled=await tryShareSetlistImage({name:viewingSetlist.name,content:viewingSetlist.content,theme});
+                if(handled)return;
+              }
+              tryPrint(setSetlistPrintStandaloneHelp);
+            },style:{flex:1,padding:'9px 0',borderRadius:8,border:'0.5px solid #d1d5db',background:'#fff',color:'#374151',cursor:'pointer',fontWeight:500}},'🖨️ Print'),
+          e('button',{onClick:()=>shareSetlist(viewingSetlist),style:{flex:1,padding:'9px 0',borderRadius:8,border:'none',background:theme.mid,color:'#fff',cursor:'pointer',fontWeight:500}},'📤 Share')
+        ),
+        e('div',{className:'schedule-print-area',style:{padding:'20px'}},
+          e('div',{style:{fontSize:16,fontWeight:600,marginBottom:14}},viewingSetlist.name),
+          viewingSetlist.type==='text'&&e('div',{style:{fontSize:14,color:'#111827',whiteSpace:'pre-wrap',lineHeight:1.6}},viewingSetlist.content),
+          needsFile(viewingSetlist)&&!setlistFile.src&&setlistFile.text==null&&e('div',{style:{textAlign:'center',padding:'1.5rem 0',fontSize:13,color:'#6b7280'}},
+            setlistFile.failed?"Couldn't load this file. Check your connection and try again.":'Loading…'),
+          viewingSetlist.type==='image'&&setlistFile.src&&e('img',{src:setlistFile.src,style:{maxWidth:'100%',borderRadius:8}}),
+          viewingSetlist.type==='html'&&setlistFile.text!=null&&e('iframe',{srcDoc:setlistFile.text,style:{width:'100%',height:400,border:'1px solid #e5e7eb',borderRadius:8}}),
+          viewingSetlist.type==='file'&&setlistFile.src&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
+            e('div',{style:{fontSize:13,color:'#6b7280',marginBottom:12}},'This file type can\'t be previewed here.'),
+            e('a',{href:setlistFile.src,download:viewingSetlist.fileName||viewingSetlist.name,
+              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:theme.mid,color:'#fff',fontWeight:500,textDecoration:'none',fontSize:14}},'⬇️ Download '+(viewingSetlist.fileName||''))
+          ),
+          viewingSetlist.type==='link'&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
+            e('div',{style:{fontSize:13,color:'#6b7280',marginBottom:12,wordBreak:'break-all'}},viewingSetlist.content),
+            e('a',{href:viewingSetlist.content,target:'_blank',rel:'noopener noreferrer',className:'no-print',
+              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:theme.mid,color:'#fff',fontWeight:500,textDecoration:'none',fontSize:14}},'🔗 Open link')
+          )
+        )
+      )
+    ),
+    // Running a charts-built setlist: set tabs (if any) over an ordered
+    // list of the actual chart titles — tap one and it opens in the exact
+    // same viewer as tapping it from the Songs tab would, so transpose,
+    // auto-scroll and printing all just work without anything new to build
+    // for them here.
+    liveViewingChartSetlist&&e('div',{onClick:()=>setViewingChartSetlist(null),className:'overlay'},
+      e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
+        e('div',{style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
+          e('button',{onClick:()=>setViewingChartSetlist(null),style:{flex:1,padding:'9px 0'}},'Close')
+        ),
+        e('div',{style:{padding:'20px'}},
+          e('div',{style:{fontSize:16,fontWeight:600,marginBottom:4}},liveViewingChartSetlist.name),
+          e('div',{style:{fontSize:11,color:'#9ca3af',marginBottom:14}},chartsSetlistSummary(liveViewingChartSetlist)),
+          liveViewingChartSetlist.structure==='sets'&&e('div',{style:{display:'flex',gap:6,marginBottom:14,overflowX:'auto'}},
+            (liveViewingChartSetlist.sets||[]).map((s,i)=>e('div',{key:i,onClick:()=>setChartSetlistTab(i),
+                style:{flexShrink:0,padding:'7px 13px',borderRadius:99,fontSize:12.5,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap',
+                  border:i===chartSetlistTab?'1px solid '+theme.mid:'1px solid #e5e7eb',
+                  background:i===chartSetlistTab?theme.pale:'#fff',color:i===chartSetlistTab?theme.primary:'#6b7280'}},
+                `Set ${i+1} · ${s.songs.length}`))
+          ),
+          e('div',{style:{borderRadius:12,border:'1px solid #e5e7eb',overflow:'hidden'}},
+            ((liveViewingChartSetlist.sets&&liveViewingChartSetlist.sets[chartSetlistTab]&&liveViewingChartSetlist.sets[chartSetlistTab].songs)||[])
+              .map((id,pos,arr)=>{
+                const sg=songs.find(s=>s.id===id);
+                return e('div',{key:id,onClick:()=>{if(sg){setPerformCtx({setlistId:liveViewingChartSetlist.id,si:chartSetlistTab,pos});setPerformEnded(false);setViewingChartSetlist(null);setViewingSong(sg);}},
+                    style:{padding:'10px 14px',borderBottom:pos<arr.length-1?'1px solid #e5e7eb':'none',display:'flex',alignItems:'center',gap:10,cursor:sg?'pointer':'default',opacity:sg?1:.5}},
+                  e('span',{style:{width:18,textAlign:'center',fontSize:11,color:'#9ca3af',flexShrink:0}},pos+1),
+                  e('div',{style:{flex:1,minWidth:0}},
+                    e('div',{style:{fontSize:13.5,fontWeight:500,color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},sg?sg.name:'(chart removed from your library)'),
+                    sg&&sg.key&&e('div',{style:{fontSize:11,color:'#9ca3af'}},e('span',{style:{color:theme.primary,fontWeight:600}},sg.key),sg.tempo?' · '+sg.tempo+' bpm':'')
+                  ),
+                  sg&&e('span',{style:{color:'#9ca3af',fontSize:15}},'›')
+                );
+              })
+          )
+        )
+      )
+    ),
+    // Above the gig form, which stays open underneath when a set is built from there.
+    chartBuilder&&e('div',{style:{position:'relative',zIndex:140}},e(ChartSetBuilderModal,{songs:songs.filter(sg=>sg.scope!=='mine'),initial:chartBuilder,theme,onClose:()=>setChartBuilder(null),onSave:saveChartsSetlist})),
+    // Songs viewer runs "stage mode" — dark background, amber accent —
+    // unlike every other modal in the app, which follows the band's chosen
+    // theme. This is the one screen actually read off a stand in a dark
+    // room, so it earns breaking from the theme; nothing else does.
+    viewingSong&&e('div',{className:'perform-screen',style:{position:'fixed',inset:0,zIndex:150,background:'#141311',color:'#F1EDE3',display:'flex',flexDirection:'column',
+        paddingTop:'env(safe-area-inset-top,0px)',paddingBottom:'env(safe-area-inset-bottom,0px)'}},
+      // Top bar: Exit, which set list, where you are in it, and a "more" row for the less-used tools.
+      e('div',{className:'no-print',style:{display:'flex',alignItems:'center',gap:8,padding:'10px 14px',borderBottom:'1px solid #302C24',flexShrink:0}},
+        e('button',{onClick:exitViewer,style:{...performBtn,flexShrink:0}},'✕ Exit'),
+        e('div',{style:{flex:1,minWidth:0,textAlign:'center',fontSize:12.5,color:'#9C9483',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},performIdx>=0?(performSl?performSl.name:'Charts'):''),
+        performPosLabel&&e('div',{style:{fontWeight:700,fontSize:12.5,color:'#FFB020',whiteSpace:'nowrap'}},performPosLabel),
+        e('button',{onClick:()=>setPerformMore(v=>!v),title:'More',style:{...performBtn,flexShrink:0,padding:'8px 11px',background:performMore?'#FFB020':'#1D1B17',color:performMore?'#141311':'#F1EDE3'}},'⋯')
+      ),
+      performMore&&e('div',{className:'no-print',style:{display:'flex',gap:7,padding:'8px 14px',borderBottom:'1px solid #302C24',alignItems:'center',flexWrap:'wrap',flexShrink:0}},
+        liveViewingSong.type==='image'&&e('button',{onClick:()=>toggleSongRotation(liveViewingSong),title:'Rotate',style:{...performBtn,color:'#FFB020',fontWeight:700}},'⟳ Rotate'),
+        e('button',{onClick:async()=>{
+            if(liveViewingSong.type==='text'){
+              const handled=await tryShareSongChartImage({
+                name:liveViewingSong.name,key:liveViewingSong.key,tempo:liveViewingSong.tempo,tag:liveViewingSong.tag,
+                content:transposeChart(liveViewingSong.content,transposeSteps)
+              });
+              if(handled)return;
+            } else if(liveViewingSong.type==='image'){
+              const handled=await trySharePhotoFile(songFile.src||liveViewingSong.content,liveViewingSong.name);
+              if(handled)return;
+            }
+            tryPrint(setSongPrintStandaloneHelp);
+          },style:performBtn},'🖨️ Print'),
+        e('button',{onClick:()=>shareSong(liveViewingSong),style:{...performBtn,background:'#FFB020',color:'#141311',border:'none',fontWeight:700}},'📤 Share'),
+        (liveViewingSong.type==='text'||liveViewingSong.type==='image')&&e('select',{value:autoScrollSpeed,onChange:ev=>setAutoScrollSpeed(Number(ev.target.value)),title:'Auto-scroll speed',
+          style:{background:'#1D1B17',border:'1px solid #302C24',color:'#F1EDE3',borderRadius:8,fontSize:12,padding:'9px 6px'}},
+          e('option',{value:0.5},'Scroll: Slow'),e('option',{value:1},'Scroll: Normal'),e('option',{value:1.75},'Scroll: Fast'))
+      ),
+      // Dots for the current set.
+      performIdx>=0&&performSetSongs.length>1&&performSetSongs.length<=14&&e('div',{className:'no-print','aria-hidden':'true',style:{display:'flex',gap:5,justifyContent:'center',paddingTop:8,flexShrink:0}},
+        performSetSongs.map((x,i)=>e('i',{key:i,style:{width:7,height:7,borderRadius:'50%',display:'block',background:i===performInSet?'#FFB020':i<performInSet?'#6b6657':'#302C24'}}))
+      ),
+      // What song this is.
+      e('div',{className:'no-print',style:{padding:'10px 18px 4px',flexShrink:0}},
+        e('div',{style:{fontSize:22,fontWeight:700,letterSpacing:'-0.01em'}},liveViewingSong.name),
+        (performKey||liveViewingSong.tempo||liveViewingSong.tag)&&e('div',{style:{fontSize:12.5,color:'#FFB020',marginTop:2,display:'flex',gap:8,flexWrap:'wrap'}},
+          [performKey?(liveViewingSong.type==='text'&&transposeSteps!==0?transposeChordToken(performKey,transposeSteps)+' (was '+performKey+')':performKey):null,
+           liveViewingSong.tempo?liveViewingSong.tempo+' bpm':null,liveViewingSong.tag].filter(Boolean).join('  ·  ')
+        )
+      ),
+      // Only appears once you've actually moved off the original key; the stepper below is just a live preview until this is tapped.
+      liveViewingSong.type==='text'&&transposeSteps!==0&&e('div',{className:'no-print',style:{padding:'4px 18px 6px',flexShrink:0}},
+        e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,background:'#1D1B17',border:'1px solid #FFB020',borderRadius:9,padding:'8px 12px'}},
+          e('div',{style:{fontSize:11,color:'#FFB020',lineHeight:1.4}},'Previewing '+(transposeSteps>0?'+':'')+transposeSteps+'. Stays until you exit.'),
+          e('button',{onClick:saveTransposedKey,
+            style:{padding:'7px 12px',borderRadius:8,background:'#FFB020',color:'#141311',border:'none',fontWeight:700,fontSize:11,whiteSpace:'nowrap',cursor:'pointer',flexShrink:0}},
+            '💾 Save'+(performKey?' as '+transposeChordToken(performKey,transposeSteps):''))
+        )
+      ),
+      // The chart. Scrolls as its own unit. A tap starts/stops auto-scroll (as before); a sideways swipe moves to the next / previous song.
+      e('div',{ref:songViewerScrollRef,
+        onPointerDown:ev=>{
+          const ptrs=chartPtrsRef.current;ptrs.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
+          if(ptrs.size===1){performSwipeRef.current.x=ev.clientX;performSwipeRef.current.y=ev.clientY;performSwipeRef.current.swiped=false;}
+          else if(ptrs.size===2&&!chartPinchRef.current&&liveViewingSong.type==='image'&&!liveViewingSong.rotated){
+            const [a,b]=[...ptrs.values()],el=songViewerScrollRef.current,r=el.getBoundingClientRect();
+            const mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top;
+            chartPinchRef.current={d0:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom0:chartZoom,mx,my,fx:(el.scrollLeft+mx)/el.scrollWidth,fy:(el.scrollTop+my)/el.scrollHeight};
+            performSwipeRef.current.swiped=true;   // a pinch is never a tap or a swipe
+          }
+        },
+        onPointerMove:ev=>{
+          const ptrs=chartPtrsRef.current;if(!ptrs.has(ev.pointerId))return;
+          ptrs.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
+          const pn=chartPinchRef.current;
+          if(pn&&ptrs.size===2){
+            const [a,b]=[...ptrs.values()];
+            setChartZoom(Math.min(5,Math.max(1,Math.round(pn.zoom0*Math.hypot(a.x-b.x,a.y-b.y)/pn.d0*100)/100)));
+          }
+        },
+        onPointerCancel:ev=>{chartPtrsRef.current.delete(ev.pointerId);if(chartPtrsRef.current.size===0)chartPinchRef.current=null;},
+        onPointerUp:ev=>{
+          const ptrs=chartPtrsRef.current;ptrs.delete(ev.pointerId);
+          if(chartPinchRef.current){if(ptrs.size===0)chartPinchRef.current=null;return;}   // end of a pinch: not a swipe, not a tap
+          const dx=ev.clientX-performSwipeRef.current.x,dy=ev.clientY-performSwipeRef.current.y;
+          if(chartZoom<=1&&performIdx>=0&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.6){performSwipeRef.current.swiped=true;performGo(dx<0?1:-1);return;}
+          // a quick double tap on a zoomed picture puts it back to full size
+          if(chartZoom>1&&Math.abs(dx)<10&&Math.abs(dy)<10){
+            const now=Date.now();
+            if(now-chartLastTapRef.current<320){chartLastTapRef.current=0;setChartZoom(1);performSwipeRef.current.swiped=true;}
+            else chartLastTapRef.current=now;
+          }
+        },
+        onClick:(liveViewingSong.type==='text'||liveViewingSong.type==='image')?()=>{
+          if(performSwipeRef.current.swiped){performSwipeRef.current.swiped=false;return;}
+          setAutoScrollOn(v=>!v);
+        }:undefined,
+        style:{flex:'1 1 auto',minHeight:0,overflow:'auto',touchAction:chartZoom>1?'pan-x pan-y':'pan-y',WebkitOverflowScrolling:'touch',
+          cursor:(liveViewingSong.type==='text'||liveViewingSong.type==='image')?'pointer':'default'}},
+        e('div',{className:'schedule-print-area song-viewer-print',style:{padding:liveViewingSong.type==='image'?'12px':'8px 18px 24px',maxWidth:900,margin:'0 auto'}},
+          // The on-screen title is up above; paper still gets one.
+          e('div',{className:'print-only',style:{fontSize:16,fontWeight:600,marginBottom:4}},liveViewingSong.name),
+          (liveViewingSong.key||liveViewingSong.tempo||liveViewingSong.tag)&&e('div',{className:'print-only',style:{fontSize:12,marginBottom:14}},
+            [liveViewingSong.key,liveViewingSong.tempo?liveViewingSong.tempo+' bpm':null,liveViewingSong.tag].filter(Boolean).join('  ·  ')),
+          liveViewingSong.type==='text'&&e('div',{style:{fontSize:songFontSize,color:'#F1EDE3',whiteSpace:'pre-wrap',lineHeight:1.6,fontFamily:'monospace'}},transposeChart(liveViewingSong.content,transposeSteps)),
+          needsFile(liveViewingSong)&&!songFile.src&&songFile.text==null&&e('div',{style:{textAlign:'center',padding:'2rem 0',fontSize:13,color:'#9C9483'}},
+            songFile.failed?"Couldn't load this chart. Check your connection and try again, or open it once with a signal so it is saved on this phone.":'Loading…'),
+          liveViewingSong.type==='image'&&songFile.src&&e('div',{style:{display:'flex',justifyContent:(chartZoom>1&&!liveViewingSong.rotated)?'flex-start':'center'}},
+            e('img',{src:songFile.src,draggable:false,style:{
+              // Rotated stays capped (its rotated width is really the photo's original height, which has to fit on screen after the transform).
+              // Zoom (not offered on a rotated picture) just makes the picture wider than the screen; the chart area then scrolls both ways.
+              maxWidth:liveViewingSong.rotated?'min(92vh,92vw)':(chartZoom>1?'none':'100%'),maxHeight:liveViewingSong.rotated?'min(92vh,92vw)':'none',
+              width:(chartZoom>1&&!liveViewingSong.rotated)?(chartZoom*100)+'%':undefined,flexShrink:0,
+              transform:liveViewingSong.rotated?'rotate(90deg)':'none',transition:'transform .2s',borderRadius:8,display:'block'
+            }})
+          ),
+          liveViewingSong.type==='html'&&songFile.text!=null&&e('iframe',{srcDoc:songFile.text,style:{width:'100%',height:'min(70vh,640px)',border:'1px solid #302C24',borderRadius:8,background:'#fff'}}),
+          liveViewingSong.type==='file'&&songFile.src&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
+            e('div',{style:{fontSize:13,color:'#9C9483',marginBottom:12}},'This file type can\'t be previewed here.'),
+            e('a',{href:songFile.src,download:liveViewingSong.fileName||liveViewingSong.name,
+              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:'#FFB020',color:'#141311',fontWeight:700,textDecoration:'none',fontSize:14}},'⬇️ Download '+(liveViewingSong.fileName||''))
+          ),
+          liveViewingSong.type==='link'&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
+            e('div',{style:{fontSize:13,color:'#9C9483',marginBottom:12,wordBreak:'break-all'}},liveViewingSong.content),
+            e('a',{href:liveViewingSong.content,target:'_blank',rel:'noopener noreferrer',className:'no-print',
+              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:'#FFB020',color:'#141311',fontWeight:700,textDecoration:'none',fontSize:14}},'🔗 Open link')
+          )
+        )
+      ),
+      // Tools: key, text size, auto-scroll, tempo.
+      (liveViewingSong.type==='text'||liveViewingSong.type==='image')&&e('div',{className:'no-print',style:{display:'flex',gap:7,padding:'8px 14px',borderTop:'1px solid #302C24',alignItems:'center',flexWrap:'wrap',flexShrink:0}},
+        // Transposition needs actual chord text to shift, which a photo doesn't have; auto-scroll just scrolls the screen, so it works on a photo too.
+        liveViewingSong.type==='text'&&e('div',{style:{display:'flex',alignItems:'center',gap:2,background:'#1D1B17',border:'1px solid #302C24',borderRadius:8,padding:'2px'}},
+          e('button',{onClick:()=>setTransposeSteps(s=>s-1),title:'Transpose down',
+            style:{background:'none',border:'none',color:'#FFB020',fontSize:15,fontWeight:700,cursor:'pointer',padding:'6px 9px'}},'−'),
+          e('span',{style:{fontSize:11,color:'#F1EDE3',minWidth:38,textAlign:'center',fontWeight:600}},transposeSteps===0?'Key':(transposeSteps>0?'+':'')+transposeSteps),
+          e('button',{onClick:()=>setTransposeSteps(s=>s+1),title:'Transpose up',
+            style:{background:'none',border:'none',color:'#FFB020',fontSize:15,fontWeight:700,cursor:'pointer',padding:'6px 9px'}},'+')
+        ),
+        liveViewingSong.type==='text'&&e('div',{style:{display:'flex',alignItems:'center',gap:2,background:'#1D1B17',border:'1px solid #302C24',borderRadius:8,padding:'2px'}},
+          e('button',{onClick:()=>setSongFontSize(s=>Math.max(10,s-1)),title:'Smaller text',
+            style:{background:'none',border:'none',color:'#FFB020',fontSize:12,fontWeight:700,cursor:'pointer',padding:'6px 8px'}},'A−'),
+          e('button',{onClick:()=>setSongFontSize(s=>Math.min(28,s+1)),title:'Bigger text',
+            style:{background:'none',border:'none',color:'#FFB020',fontSize:16,fontWeight:700,cursor:'pointer',padding:'6px 8px'}},'A+')
+        ),
+        e('button',{onClick:()=>setAutoScrollOn(v=>!v),
+          style:{flex:1,padding:'9px 12px',borderRadius:8,border:'1px solid #302C24',background:autoScrollOn?'#FFB020':'#1D1B17',color:autoScrollOn?'#141311':'#FFB020',fontWeight:700,fontSize:12,cursor:'pointer',whiteSpace:'nowrap'}},
+          autoScrollOn?'⏸ Pause':'▶ Scroll'),
+        performBpm>0&&e(PerformTempoButton,{bpm:performBpm,on:performMetro,onToggle:()=>setPerformMetro(v=>!v)})
+      ),
+      // Previous / Next, when this song was opened from a set list.
+      performIdx>=0&&e('div',{className:'no-print',style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,padding:'8px 14px 14px',flexShrink:0}},
+        e('button',{onClick:()=>performGo(-1),disabled:!performPrev,
+          style:{...performBtn,display:'flex',flexDirection:'column',gap:2,textAlign:'left',borderRadius:12,padding:'11px 13px',minHeight:64,minWidth:0,opacity:performPrev?1:0.35,cursor:performPrev?'pointer':'default'}},
+          e('small',{style:{fontSize:11,color:'#9C9483',fontWeight:600}},'‹ Previous'),
+          e('b',{style:{fontSize:14,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},performPrev?performEntryLabel(performPrev,performFlat[performIdx]):(performLib?'Start of the list':'Start of the show'))
+        ),
+        e('button',{onClick:()=>performGo(1),
+          style:{display:'flex',flexDirection:'column',gap:2,textAlign:'right',borderRadius:12,padding:'11px 13px',minHeight:64,minWidth:0,cursor:'pointer',background:'#FFB020',color:'#141311',border:'1px solid #FFB020',fontFamily:'inherit'}},
+          e('small',{style:{fontSize:11,color:'#4a3500',fontWeight:600}},'Next ›'),
+          e('b',{style:{fontSize:14,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},
+            performNext?performEntryLabel(performNext,performFlat[performIdx])+(performNext.song.key&&performNext.song.key.trim()?' · '+performNext.song.key.trim():''):(performLib?'End of the list':'End of the show'))
+        )
+      ),
+      performToast&&e('div',{role:'status',style:{position:'absolute',left:'50%',top:'calc(env(safe-area-inset-top,0px) + 64px)',transform:'translateX(-50%)',background:'#1D1B17',border:'1px solid #FFB020',color:'#F1EDE3',borderRadius:99,padding:'6px 14px',fontSize:12,fontWeight:600,whiteSpace:'nowrap',pointerEvents:'none'}},performToast),
+      performEnded&&e('div',{className:'no-print',style:{position:'absolute',inset:0,background:'#141311',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:12,textAlign:'center',padding:24}},
+        e('b',{style:{fontSize:20}},'That\'s the show'),
+        e('div',{style:{color:'#9C9483',fontSize:13}},'That was the last song.'),
+        e('div',{style:{display:'flex',gap:10}},
+          e('button',{onClick:()=>{setPerformEnded(false);const f=performFlat[0];if(f){performShiftRef.current={};setPerformCtx(c=>({...c,si:f.si,pos:f.pos}));setTransposeSteps(0);setViewingSong(f.song);}},style:{...performBtn,padding:'11px 18px'}},'Back to the top'),
+          e('button',{onClick:exitViewer,style:{padding:'11px 20px',borderRadius:10,background:'#FFB020',color:'#141311',border:'none',fontWeight:700,fontSize:14,cursor:'pointer'}},'Exit')
+        )
+      )
+    )
+  );
+
+  if(gigDayOpen&&todaysGigs.length>0)return e(React.Fragment,null,e(GigDayScreen,{
     offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid:toggleUnpaidGig,mileageLog,
     openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:chooseGigDayLists,
     nextGigAfterToday:gigAfterToday,
+    setProps:{setlists,songs,onPick:setGigSetlist,onBuild:buildSetFor,onOpen:openSet,
+      onPerform:(sl,si,pos,sg)=>{setPerformCtx({setlistId:sl.id,si,pos,fromGigDay:true});setPerformEnded(false);setViewingSong(sg);}},
     onClose:()=>setGigDayOpen(false)
-  });
+  }),setViewers);
 
   const bandName=settings.bandName||'';
   // Text colour for theme-coloured words on white. A very light theme can't be read on white, so it uses the dark text instead.
@@ -7392,248 +7738,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
         })
       )
     ),
-    viewingSetlist&&e('div',{onClick:()=>setViewingSetlist(null),className:'overlay'},
-      e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
-        e('div',{className:'no-print',style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
-          e('button',{onClick:()=>setViewingSetlist(null),style:{flex:1,padding:'9px 0'}},'Close'),
-          e('button',{onClick:async()=>{
-              if(viewingSetlist.type==='text'){
-                const handled=await tryShareSetlistImage({name:viewingSetlist.name,content:viewingSetlist.content,theme});
-                if(handled)return;
-              }
-              tryPrint(setSetlistPrintStandaloneHelp);
-            },style:{flex:1,padding:'9px 0',borderRadius:8,border:'0.5px solid #d1d5db',background:'#fff',color:'#374151',cursor:'pointer',fontWeight:500}},'🖨️ Print'),
-          e('button',{onClick:()=>shareSetlist(viewingSetlist),style:{flex:1,padding:'9px 0',borderRadius:8,border:'none',background:theme.mid,color:'#fff',cursor:'pointer',fontWeight:500}},'📤 Share')
-        ),
-        e('div',{className:'schedule-print-area',style:{padding:'20px'}},
-          e('div',{style:{fontSize:16,fontWeight:600,marginBottom:14}},viewingSetlist.name),
-          viewingSetlist.type==='text'&&e('div',{style:{fontSize:14,color:'#111827',whiteSpace:'pre-wrap',lineHeight:1.6}},viewingSetlist.content),
-          needsFile(viewingSetlist)&&!setlistFile.src&&setlistFile.text==null&&e('div',{style:{textAlign:'center',padding:'1.5rem 0',fontSize:13,color:'#6b7280'}},
-            setlistFile.failed?"Couldn't load this file. Check your connection and try again.":'Loading…'),
-          viewingSetlist.type==='image'&&setlistFile.src&&e('img',{src:setlistFile.src,style:{maxWidth:'100%',borderRadius:8}}),
-          viewingSetlist.type==='html'&&setlistFile.text!=null&&e('iframe',{srcDoc:setlistFile.text,style:{width:'100%',height:400,border:'1px solid #e5e7eb',borderRadius:8}}),
-          viewingSetlist.type==='file'&&setlistFile.src&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
-            e('div',{style:{fontSize:13,color:'#6b7280',marginBottom:12}},'This file type can\'t be previewed here.'),
-            e('a',{href:setlistFile.src,download:viewingSetlist.fileName||viewingSetlist.name,
-              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:theme.mid,color:'#fff',fontWeight:500,textDecoration:'none',fontSize:14}},'⬇️ Download '+(viewingSetlist.fileName||''))
-          ),
-          viewingSetlist.type==='link'&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
-            e('div',{style:{fontSize:13,color:'#6b7280',marginBottom:12,wordBreak:'break-all'}},viewingSetlist.content),
-            e('a',{href:viewingSetlist.content,target:'_blank',rel:'noopener noreferrer',className:'no-print',
-              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:theme.mid,color:'#fff',fontWeight:500,textDecoration:'none',fontSize:14}},'🔗 Open link')
-          )
-        )
-      )
-    ),
-    // Running a charts-built setlist: set tabs (if any) over an ordered
-    // list of the actual chart titles — tap one and it opens in the exact
-    // same viewer as tapping it from the Songs tab would, so transpose,
-    // auto-scroll and printing all just work without anything new to build
-    // for them here.
-    liveViewingChartSetlist&&e('div',{onClick:()=>setViewingChartSetlist(null),className:'overlay'},
-      e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
-        e('div',{style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
-          e('button',{onClick:()=>setViewingChartSetlist(null),style:{flex:1,padding:'9px 0'}},'Close')
-        ),
-        e('div',{style:{padding:'20px'}},
-          e('div',{style:{fontSize:16,fontWeight:600,marginBottom:4}},liveViewingChartSetlist.name),
-          e('div',{style:{fontSize:11,color:'#9ca3af',marginBottom:14}},chartsSetlistSummary(liveViewingChartSetlist)),
-          liveViewingChartSetlist.structure==='sets'&&e('div',{style:{display:'flex',gap:6,marginBottom:14,overflowX:'auto'}},
-            (liveViewingChartSetlist.sets||[]).map((s,i)=>e('div',{key:i,onClick:()=>setChartSetlistTab(i),
-                style:{flexShrink:0,padding:'7px 13px',borderRadius:99,fontSize:12.5,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap',
-                  border:i===chartSetlistTab?'1px solid '+theme.mid:'1px solid #e5e7eb',
-                  background:i===chartSetlistTab?theme.pale:'#fff',color:i===chartSetlistTab?theme.primary:'#6b7280'}},
-                `Set ${i+1} · ${s.songs.length}`))
-          ),
-          e('div',{style:{borderRadius:12,border:'1px solid #e5e7eb',overflow:'hidden'}},
-            ((liveViewingChartSetlist.sets&&liveViewingChartSetlist.sets[chartSetlistTab]&&liveViewingChartSetlist.sets[chartSetlistTab].songs)||[])
-              .map((id,pos,arr)=>{
-                const sg=songs.find(s=>s.id===id);
-                return e('div',{key:id,onClick:()=>{if(sg){setPerformCtx({setlistId:liveViewingChartSetlist.id,si:chartSetlistTab,pos});setPerformEnded(false);setViewingChartSetlist(null);setViewingSong(sg);}},
-                    style:{padding:'10px 14px',borderBottom:pos<arr.length-1?'1px solid #e5e7eb':'none',display:'flex',alignItems:'center',gap:10,cursor:sg?'pointer':'default',opacity:sg?1:.5}},
-                  e('span',{style:{width:18,textAlign:'center',fontSize:11,color:'#9ca3af',flexShrink:0}},pos+1),
-                  e('div',{style:{flex:1,minWidth:0}},
-                    e('div',{style:{fontSize:13.5,fontWeight:500,color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},sg?sg.name:'(chart removed from your library)'),
-                    sg&&sg.key&&e('div',{style:{fontSize:11,color:'#9ca3af'}},e('span',{style:{color:theme.primary,fontWeight:600}},sg.key),sg.tempo?' · '+sg.tempo+' bpm':'')
-                  ),
-                  sg&&e('span',{style:{color:'#9ca3af',fontSize:15}},'›')
-                );
-              })
-          )
-        )
-      )
-    ),
-    chartBuilder&&e(ChartSetBuilderModal,{songs:songs.filter(sg=>sg.scope!=='mine'),initial:chartBuilder,theme,onClose:()=>setChartBuilder(null),onSave:saveChartsSetlist}),
-    // Songs viewer runs "stage mode" — dark background, amber accent —
-    // unlike every other modal in the app, which follows the band's chosen
-    // theme. This is the one screen actually read off a stand in a dark
-    // room, so it earns breaking from the theme; nothing else does.
-    viewingSong&&e('div',{className:'perform-screen',style:{position:'fixed',inset:0,zIndex:150,background:'#141311',color:'#F1EDE3',display:'flex',flexDirection:'column',
-        paddingTop:'env(safe-area-inset-top,0px)',paddingBottom:'env(safe-area-inset-bottom,0px)'}},
-      // Top bar: Exit, which set list, where you are in it, and a "more" row for the less-used tools.
-      e('div',{className:'no-print',style:{display:'flex',alignItems:'center',gap:8,padding:'10px 14px',borderBottom:'1px solid #302C24',flexShrink:0}},
-        e('button',{onClick:exitViewer,style:{...performBtn,flexShrink:0}},'✕ Exit'),
-        e('div',{style:{flex:1,minWidth:0,textAlign:'center',fontSize:12.5,color:'#9C9483',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},performIdx>=0?(performSl?performSl.name:'Charts'):''),
-        performPosLabel&&e('div',{style:{fontWeight:700,fontSize:12.5,color:'#FFB020',whiteSpace:'nowrap'}},performPosLabel),
-        e('button',{onClick:()=>setPerformMore(v=>!v),title:'More',style:{...performBtn,flexShrink:0,padding:'8px 11px',background:performMore?'#FFB020':'#1D1B17',color:performMore?'#141311':'#F1EDE3'}},'⋯')
-      ),
-      performMore&&e('div',{className:'no-print',style:{display:'flex',gap:7,padding:'8px 14px',borderBottom:'1px solid #302C24',alignItems:'center',flexWrap:'wrap',flexShrink:0}},
-        liveViewingSong.type==='image'&&e('button',{onClick:()=>toggleSongRotation(liveViewingSong),title:'Rotate',style:{...performBtn,color:'#FFB020',fontWeight:700}},'⟳ Rotate'),
-        e('button',{onClick:async()=>{
-            if(liveViewingSong.type==='text'){
-              const handled=await tryShareSongChartImage({
-                name:liveViewingSong.name,key:liveViewingSong.key,tempo:liveViewingSong.tempo,tag:liveViewingSong.tag,
-                content:transposeChart(liveViewingSong.content,transposeSteps)
-              });
-              if(handled)return;
-            } else if(liveViewingSong.type==='image'){
-              const handled=await trySharePhotoFile(songFile.src||liveViewingSong.content,liveViewingSong.name);
-              if(handled)return;
-            }
-            tryPrint(setSongPrintStandaloneHelp);
-          },style:performBtn},'🖨️ Print'),
-        e('button',{onClick:()=>shareSong(liveViewingSong),style:{...performBtn,background:'#FFB020',color:'#141311',border:'none',fontWeight:700}},'📤 Share'),
-        (liveViewingSong.type==='text'||liveViewingSong.type==='image')&&e('select',{value:autoScrollSpeed,onChange:ev=>setAutoScrollSpeed(Number(ev.target.value)),title:'Auto-scroll speed',
-          style:{background:'#1D1B17',border:'1px solid #302C24',color:'#F1EDE3',borderRadius:8,fontSize:12,padding:'9px 6px'}},
-          e('option',{value:0.5},'Scroll: Slow'),e('option',{value:1},'Scroll: Normal'),e('option',{value:1.75},'Scroll: Fast'))
-      ),
-      // Dots for the current set.
-      performIdx>=0&&performSetSongs.length>1&&performSetSongs.length<=14&&e('div',{className:'no-print','aria-hidden':'true',style:{display:'flex',gap:5,justifyContent:'center',paddingTop:8,flexShrink:0}},
-        performSetSongs.map((x,i)=>e('i',{key:i,style:{width:7,height:7,borderRadius:'50%',display:'block',background:i===performInSet?'#FFB020':i<performInSet?'#6b6657':'#302C24'}}))
-      ),
-      // What song this is.
-      e('div',{className:'no-print',style:{padding:'10px 18px 4px',flexShrink:0}},
-        e('div',{style:{fontSize:22,fontWeight:700,letterSpacing:'-0.01em'}},liveViewingSong.name),
-        (performKey||liveViewingSong.tempo||liveViewingSong.tag)&&e('div',{style:{fontSize:12.5,color:'#FFB020',marginTop:2,display:'flex',gap:8,flexWrap:'wrap'}},
-          [performKey?(liveViewingSong.type==='text'&&transposeSteps!==0?transposeChordToken(performKey,transposeSteps)+' (was '+performKey+')':performKey):null,
-           liveViewingSong.tempo?liveViewingSong.tempo+' bpm':null,liveViewingSong.tag].filter(Boolean).join('  ·  ')
-        )
-      ),
-      // Only appears once you've actually moved off the original key; the stepper below is just a live preview until this is tapped.
-      liveViewingSong.type==='text'&&transposeSteps!==0&&e('div',{className:'no-print',style:{padding:'4px 18px 6px',flexShrink:0}},
-        e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,background:'#1D1B17',border:'1px solid #FFB020',borderRadius:9,padding:'8px 12px'}},
-          e('div',{style:{fontSize:11,color:'#FFB020',lineHeight:1.4}},'Previewing '+(transposeSteps>0?'+':'')+transposeSteps+'. Stays until you exit.'),
-          e('button',{onClick:saveTransposedKey,
-            style:{padding:'7px 12px',borderRadius:8,background:'#FFB020',color:'#141311',border:'none',fontWeight:700,fontSize:11,whiteSpace:'nowrap',cursor:'pointer',flexShrink:0}},
-            '💾 Save'+(performKey?' as '+transposeChordToken(performKey,transposeSteps):''))
-        )
-      ),
-      // The chart. Scrolls as its own unit. A tap starts/stops auto-scroll (as before); a sideways swipe moves to the next / previous song.
-      e('div',{ref:songViewerScrollRef,
-        onPointerDown:ev=>{
-          const ptrs=chartPtrsRef.current;ptrs.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
-          if(ptrs.size===1){performSwipeRef.current.x=ev.clientX;performSwipeRef.current.y=ev.clientY;performSwipeRef.current.swiped=false;}
-          else if(ptrs.size===2&&!chartPinchRef.current&&liveViewingSong.type==='image'&&!liveViewingSong.rotated){
-            const [a,b]=[...ptrs.values()],el=songViewerScrollRef.current,r=el.getBoundingClientRect();
-            const mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top;
-            chartPinchRef.current={d0:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom0:chartZoom,mx,my,fx:(el.scrollLeft+mx)/el.scrollWidth,fy:(el.scrollTop+my)/el.scrollHeight};
-            performSwipeRef.current.swiped=true;   // a pinch is never a tap or a swipe
-          }
-        },
-        onPointerMove:ev=>{
-          const ptrs=chartPtrsRef.current;if(!ptrs.has(ev.pointerId))return;
-          ptrs.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
-          const pn=chartPinchRef.current;
-          if(pn&&ptrs.size===2){
-            const [a,b]=[...ptrs.values()];
-            setChartZoom(Math.min(5,Math.max(1,Math.round(pn.zoom0*Math.hypot(a.x-b.x,a.y-b.y)/pn.d0*100)/100)));
-          }
-        },
-        onPointerCancel:ev=>{chartPtrsRef.current.delete(ev.pointerId);if(chartPtrsRef.current.size===0)chartPinchRef.current=null;},
-        onPointerUp:ev=>{
-          const ptrs=chartPtrsRef.current;ptrs.delete(ev.pointerId);
-          if(chartPinchRef.current){if(ptrs.size===0)chartPinchRef.current=null;return;}   // end of a pinch: not a swipe, not a tap
-          const dx=ev.clientX-performSwipeRef.current.x,dy=ev.clientY-performSwipeRef.current.y;
-          if(chartZoom<=1&&performIdx>=0&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.6){performSwipeRef.current.swiped=true;performGo(dx<0?1:-1);return;}
-          // a quick double tap on a zoomed picture puts it back to full size
-          if(chartZoom>1&&Math.abs(dx)<10&&Math.abs(dy)<10){
-            const now=Date.now();
-            if(now-chartLastTapRef.current<320){chartLastTapRef.current=0;setChartZoom(1);performSwipeRef.current.swiped=true;}
-            else chartLastTapRef.current=now;
-          }
-        },
-        onClick:(liveViewingSong.type==='text'||liveViewingSong.type==='image')?()=>{
-          if(performSwipeRef.current.swiped){performSwipeRef.current.swiped=false;return;}
-          setAutoScrollOn(v=>!v);
-        }:undefined,
-        style:{flex:'1 1 auto',minHeight:0,overflow:'auto',touchAction:chartZoom>1?'pan-x pan-y':'pan-y',WebkitOverflowScrolling:'touch',
-          cursor:(liveViewingSong.type==='text'||liveViewingSong.type==='image')?'pointer':'default'}},
-        e('div',{className:'schedule-print-area song-viewer-print',style:{padding:liveViewingSong.type==='image'?'12px':'8px 18px 24px',maxWidth:900,margin:'0 auto'}},
-          // The on-screen title is up above; paper still gets one.
-          e('div',{className:'print-only',style:{fontSize:16,fontWeight:600,marginBottom:4}},liveViewingSong.name),
-          (liveViewingSong.key||liveViewingSong.tempo||liveViewingSong.tag)&&e('div',{className:'print-only',style:{fontSize:12,marginBottom:14}},
-            [liveViewingSong.key,liveViewingSong.tempo?liveViewingSong.tempo+' bpm':null,liveViewingSong.tag].filter(Boolean).join('  ·  ')),
-          liveViewingSong.type==='text'&&e('div',{style:{fontSize:songFontSize,color:'#F1EDE3',whiteSpace:'pre-wrap',lineHeight:1.6,fontFamily:'monospace'}},transposeChart(liveViewingSong.content,transposeSteps)),
-          needsFile(liveViewingSong)&&!songFile.src&&songFile.text==null&&e('div',{style:{textAlign:'center',padding:'2rem 0',fontSize:13,color:'#9C9483'}},
-            songFile.failed?"Couldn't load this chart. Check your connection and try again, or open it once with a signal so it is saved on this phone.":'Loading…'),
-          liveViewingSong.type==='image'&&songFile.src&&e('div',{style:{display:'flex',justifyContent:(chartZoom>1&&!liveViewingSong.rotated)?'flex-start':'center'}},
-            e('img',{src:songFile.src,draggable:false,style:{
-              // Rotated stays capped (its rotated width is really the photo's original height, which has to fit on screen after the transform).
-              // Zoom (not offered on a rotated picture) just makes the picture wider than the screen; the chart area then scrolls both ways.
-              maxWidth:liveViewingSong.rotated?'min(92vh,92vw)':(chartZoom>1?'none':'100%'),maxHeight:liveViewingSong.rotated?'min(92vh,92vw)':'none',
-              width:(chartZoom>1&&!liveViewingSong.rotated)?(chartZoom*100)+'%':undefined,flexShrink:0,
-              transform:liveViewingSong.rotated?'rotate(90deg)':'none',transition:'transform .2s',borderRadius:8,display:'block'
-            }})
-          ),
-          liveViewingSong.type==='html'&&songFile.text!=null&&e('iframe',{srcDoc:songFile.text,style:{width:'100%',height:'min(70vh,640px)',border:'1px solid #302C24',borderRadius:8,background:'#fff'}}),
-          liveViewingSong.type==='file'&&songFile.src&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
-            e('div',{style:{fontSize:13,color:'#9C9483',marginBottom:12}},'This file type can\'t be previewed here.'),
-            e('a',{href:songFile.src,download:liveViewingSong.fileName||liveViewingSong.name,
-              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:'#FFB020',color:'#141311',fontWeight:700,textDecoration:'none',fontSize:14}},'⬇️ Download '+(liveViewingSong.fileName||''))
-          ),
-          liveViewingSong.type==='link'&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
-            e('div',{style:{fontSize:13,color:'#9C9483',marginBottom:12,wordBreak:'break-all'}},liveViewingSong.content),
-            e('a',{href:liveViewingSong.content,target:'_blank',rel:'noopener noreferrer',className:'no-print',
-              style:{display:'inline-block',padding:'9px 18px',borderRadius:10,background:'#FFB020',color:'#141311',fontWeight:700,textDecoration:'none',fontSize:14}},'🔗 Open link')
-          )
-        )
-      ),
-      // Tools: key, text size, auto-scroll, tempo.
-      (liveViewingSong.type==='text'||liveViewingSong.type==='image')&&e('div',{className:'no-print',style:{display:'flex',gap:7,padding:'8px 14px',borderTop:'1px solid #302C24',alignItems:'center',flexWrap:'wrap',flexShrink:0}},
-        // Transposition needs actual chord text to shift, which a photo doesn't have; auto-scroll just scrolls the screen, so it works on a photo too.
-        liveViewingSong.type==='text'&&e('div',{style:{display:'flex',alignItems:'center',gap:2,background:'#1D1B17',border:'1px solid #302C24',borderRadius:8,padding:'2px'}},
-          e('button',{onClick:()=>setTransposeSteps(s=>s-1),title:'Transpose down',
-            style:{background:'none',border:'none',color:'#FFB020',fontSize:15,fontWeight:700,cursor:'pointer',padding:'6px 9px'}},'−'),
-          e('span',{style:{fontSize:11,color:'#F1EDE3',minWidth:38,textAlign:'center',fontWeight:600}},transposeSteps===0?'Key':(transposeSteps>0?'+':'')+transposeSteps),
-          e('button',{onClick:()=>setTransposeSteps(s=>s+1),title:'Transpose up',
-            style:{background:'none',border:'none',color:'#FFB020',fontSize:15,fontWeight:700,cursor:'pointer',padding:'6px 9px'}},'+')
-        ),
-        liveViewingSong.type==='text'&&e('div',{style:{display:'flex',alignItems:'center',gap:2,background:'#1D1B17',border:'1px solid #302C24',borderRadius:8,padding:'2px'}},
-          e('button',{onClick:()=>setSongFontSize(s=>Math.max(10,s-1)),title:'Smaller text',
-            style:{background:'none',border:'none',color:'#FFB020',fontSize:12,fontWeight:700,cursor:'pointer',padding:'6px 8px'}},'A−'),
-          e('button',{onClick:()=>setSongFontSize(s=>Math.min(28,s+1)),title:'Bigger text',
-            style:{background:'none',border:'none',color:'#FFB020',fontSize:16,fontWeight:700,cursor:'pointer',padding:'6px 8px'}},'A+')
-        ),
-        e('button',{onClick:()=>setAutoScrollOn(v=>!v),
-          style:{flex:1,padding:'9px 12px',borderRadius:8,border:'1px solid #302C24',background:autoScrollOn?'#FFB020':'#1D1B17',color:autoScrollOn?'#141311':'#FFB020',fontWeight:700,fontSize:12,cursor:'pointer',whiteSpace:'nowrap'}},
-          autoScrollOn?'⏸ Pause':'▶ Scroll'),
-        performBpm>0&&e(PerformTempoButton,{bpm:performBpm,on:performMetro,onToggle:()=>setPerformMetro(v=>!v)})
-      ),
-      // Previous / Next, when this song was opened from a set list.
-      performIdx>=0&&e('div',{className:'no-print',style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,padding:'8px 14px 14px',flexShrink:0}},
-        e('button',{onClick:()=>performGo(-1),disabled:!performPrev,
-          style:{...performBtn,display:'flex',flexDirection:'column',gap:2,textAlign:'left',borderRadius:12,padding:'11px 13px',minHeight:64,minWidth:0,opacity:performPrev?1:0.35,cursor:performPrev?'pointer':'default'}},
-          e('small',{style:{fontSize:11,color:'#9C9483',fontWeight:600}},'‹ Previous'),
-          e('b',{style:{fontSize:14,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},performPrev?performEntryLabel(performPrev,performFlat[performIdx]):(performLib?'Start of the list':'Start of the show'))
-        ),
-        e('button',{onClick:()=>performGo(1),
-          style:{display:'flex',flexDirection:'column',gap:2,textAlign:'right',borderRadius:12,padding:'11px 13px',minHeight:64,minWidth:0,cursor:'pointer',background:'#FFB020',color:'#141311',border:'1px solid #FFB020',fontFamily:'inherit'}},
-          e('small',{style:{fontSize:11,color:'#4a3500',fontWeight:600}},'Next ›'),
-          e('b',{style:{fontSize:14,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},
-            performNext?performEntryLabel(performNext,performFlat[performIdx])+(performNext.song.key&&performNext.song.key.trim()?' · '+performNext.song.key.trim():''):(performLib?'End of the list':'End of the show'))
-        )
-      ),
-      performToast&&e('div',{role:'status',style:{position:'absolute',left:'50%',top:'calc(env(safe-area-inset-top,0px) + 64px)',transform:'translateX(-50%)',background:'#1D1B17',border:'1px solid #FFB020',color:'#F1EDE3',borderRadius:99,padding:'6px 14px',fontSize:12,fontWeight:600,whiteSpace:'nowrap',pointerEvents:'none'}},performToast),
-      performEnded&&e('div',{className:'no-print',style:{position:'absolute',inset:0,background:'#141311',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:12,textAlign:'center',padding:24}},
-        e('b',{style:{fontSize:20}},'That\'s the show'),
-        e('div',{style:{color:'#9C9483',fontSize:13}},'That was the last song.'),
-        e('div',{style:{display:'flex',gap:10}},
-          e('button',{onClick:()=>{setPerformEnded(false);const f=performFlat[0];if(f){performShiftRef.current={};setPerformCtx(c=>({...c,si:f.si,pos:f.pos}));setTransposeSteps(0);setViewingSong(f.song);}},style:{...performBtn,padding:'11px 18px'}},'Back to the top'),
-          e('button',{onClick:exitViewer,style:{padding:'11px 20px',borderRadius:10,background:'#FFB020',color:'#141311',border:'none',fontWeight:700,fontSize:14,cursor:'pointer'}},'Exit')
-        )
-      )
-    ),
-    modal&&e(Modal,{gig:modal.mode==='edit'?modal.gig:null,prefillDate:modal.prefillDate,onSave:saveGig,onDelete:deleteGig,onClose:closeModal,
+    setViewers,
+    modal&&e(Modal,{gig:modal.mode==='edit'?modal.gig:null,prefillDate:modal.prefillDate,onSave:saveGig,onDelete:deleteGig,onClose:closeModal,setlists,theme,onBuildSet:buildSetFor,
       calendarLocked:!googleAccessToken&&modal.mode==='edit'&&!!modal.gig?.fromCalendar}),
 
     dayChoice&&e('div',{onClick:()=>setDayChoice(null),className:'overlay'},
@@ -7720,6 +7826,10 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           ),
           e(GigWeatherRow,{key:gigPopup.id,gig:gigPopup,compact:true})
         ),
+        e('div',{style:{marginBottom:14}},
+          e(SetRow,{setlists,value:gigPopup.setlistId,theme,emptyNote:'None picked yet',onBuild:buildSetFor,
+            onPick:id=>{setGigSetlist(gigPopup,id);setGigPopup(p=>p&&({...p,setlistId:id}));},
+            onOpen:sl=>{setGigPopup(null);openSet(sl);}})),
         (gigPopup.status!=='confirmed'||gigPopup.notes)&&e('div',{style:{display:'flex',flexDirection:'column',gap:8,marginBottom:16}},
           // Row itself is hidden when confirmed, not just the badge inside
           // it — a "Status" label with nothing next to it would look broken.

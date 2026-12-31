@@ -1285,7 +1285,7 @@ test('one person can mark several bandmates off the same day, and any bandmate c
   const { olive, mia, id } = await twoPeople();
   const openDay = async p => { await p.page.locator('.cal-nav').last().click(); await p.page.locator('.cal-cell').nth(14).click(); };
   await openDay(mia);
-  for (const n of ['Lauren', 'Joe', 'lauren ']) { await mia.page.getByPlaceholder('Who can\'t make it?').fill(n); await mia.page.getByRole('button', { name: '✕ Unavailable' }).click(); }
+  for (const n of ['Lauren', 'Joe', 'lauren ']) { await mia.page.getByPlaceholder('Who can\'t make it?').fill(n); await mia.page.getByRole('button', { name: '✕ Unavailable' }).click(); await mia.page.locator(`[data-off="${n.trim() === 'lauren' ? 'Lauren' : n}"]`).waitFor(); }
   await openDay(olive);
   await olive.page.locator('[data-off="Lauren"]').getByText('Marked by mia').waitFor();
   await olive.page.locator('[data-off="Joe"]').waitFor();
@@ -1301,6 +1301,24 @@ test('one person can mark several bandmates off the same day, and any bandmate c
   await olive.page.getByRole('button', { name: 'Edit', exact: true }).click();
   await olive.page.getByRole('button', { name: 'Delete the name Lauren' }).click();
   await mia.page.getByRole('button', { name: 'Lauren', exact: true }).waitFor({ state: 'detached' });
+  noProblems();
+});
+
+test('a set list picked for a gig reaches the whole band and starts from Gig Day', async () => {
+  const { olive, mia, id, oliveUid } = await twoPeople();
+  await db.doc(`bands/${id}/songs/c1`).set({ name: 'Low Tide', key: 'G', type: 'text', content: 'words of low tide', uid: oliveUid, updatedAt: '2027-01-01' });
+  await db.doc(`bands/${id}/setlists/s1`).set({ name: 'Friday Bar Set', type: 'charts', structure: 'sets', sets: [{ songs: ['c1'] }], updatedAt: '2027-01-01' });
+  await db.doc(`bands/${id}/gigs/g1`).set({ venue: 'Tonight Pub', date: inDays(0), time: '7 PM', location: 'Town', type: 'bar', status: 'confirmed', notes: 'keep me' });
+  await mia.page.reload();
+  const card = p => p.page.locator('[data-tonight]');
+  await card(mia).getByRole('button', { name: 'Pick a set list' }).click();
+  await mia.page.locator('[data-set="s1"]').click();
+  const g = await poll(async () => { const d = (await db.doc(`bands/${id}/gigs/g1`).get()).data(); return d.setlistId ? d : null; });
+  assert.equal(g.setlistId, 's1'); assert.equal(g.notes, 'keep me');
+  await olive.page.reload();
+  await card(olive).getByText('Friday Bar Set').waitFor();
+  await card(olive).getByRole('button', { name: /Start the set/ }).click();
+  await olive.page.getByText('words of low tide').waitFor();
   noProblems();
 });
 
