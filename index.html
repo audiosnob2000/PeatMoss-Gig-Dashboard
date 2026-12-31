@@ -2598,13 +2598,40 @@ async function trySharePhotoFile(src,name){
 const setSummary=sl=>sl.type==='charts'?chartsSetlistSummary(sl).replace(' · built from your charts',''):({image:'Photo',html:'Web page',link:'Link',file:'File'}[sl.type]||'Typed list');
 const keepSetlist=g=>g.setlistId!=null?{setlistId:g.setlistId}:{};
 const setText=theme=>theme.headerSoft?'#1a1a2e':theme.primary;
-function SetPicker({setlists,value,theme,onPick,onBuild,onClose}){
+// venue: only for suggesting a name for a photo, so the line on Gig Day says something useful.
+function SetPicker({setlists,value,venue,theme,onPick,onBuild,onAddPhoto,onClose}){
+  const [photo,setPhoto]=useState(null),[name,setName]=useState(''),[busy,setBusy]=useState(false);
+  const readPhoto=file=>{
+    setBusy(true);
+    prepareChartFile(file,p=>{
+      setBusy(false);
+      if(p.type!=='image'){alert('This photo can\'t be shown in the app. Take a screenshot of it, then add the screenshot.');return;}
+      const v=String(venue||'').trim(),base=v?v+' set':'Set list',today=new Date().toLocaleDateString('en-US',{month:'short',day:'numeric'});
+      setName(!v||setlists.some(x=>x.name===base)?base+', '+today:base);
+      setPhoto(p);
+    },msg=>{setBusy(false);alert(msg);});
+  };
+  const savePhoto=async()=>{
+    setBusy(true);
+    const id=await onAddPhoto(name.trim()||'Set list',photo);
+    setBusy(false);
+    if(id) onPick(id);
+  };
+  if(photo) return e('div',{className:'overlay',onClick:ev=>ev.stopPropagation()},
+    e('div',{className:'modal',role:'dialog','aria-label':'Add a photo',style:{maxWidth:360},onClick:ev=>ev.stopPropagation()},
+      e('div',{style:{fontSize:16,fontWeight:600,marginBottom:12}},'Add this photo?'),
+      e('img',{src:photo.content,alt:'The photo you picked',style:{display:'block',maxWidth:'100%',maxHeight:'42vh',margin:'0 auto',borderRadius:8,border:'1px solid #e5e7eb'}}),
+      e('label',null,'Name'),
+      e('input',{type:'text','aria-label':'Set list name',value:name,maxLength:80,onChange:ev=>setName(ev.target.value)}),
+      e('div',{style:{display:'flex',gap:8,marginTop:14}},
+        e('button',{type:'button',disabled:busy,onClick:()=>setPhoto(null),style:{flex:1,padding:'10px 0'}},'Back'),
+        e('button',{type:'button',disabled:busy,onClick:savePhoto,style:{flex:1,padding:'10px 0',border:'none',background:theme.mid,color:theme.midText||'#fff',fontWeight:600}},busy?'Saving…':'Add to gig'))));
   return e('div',{className:'overlay',onClick:ev=>{ev.stopPropagation();onClose();}},
     e('div',{className:'modal',role:'dialog','aria-label':'Pick a set list',style:{maxWidth:360},onClick:ev=>ev.stopPropagation()},
       e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}},
         e('span',{style:{fontSize:16,fontWeight:600}},'Pick a set list'),
         e('button',{type:'button','aria-label':'Close set lists',onClick:onClose,style:{border:'none',background:'none',fontSize:20,color:'#6b7280',padding:'0 4px'}},'×')),
-      setlists.length===0?e('div',{style:{fontSize:13,color:'#4b5563',lineHeight:1.45}},'No set lists yet. Build one from your charts here, or add a photo or file under Charts/Sets.')
+      setlists.length===0?e('div',{style:{fontSize:13,color:'#4b5563',lineHeight:1.45}},'No set lists yet. Add a photo of one, or build one from your charts.')
         :e('div',{style:{border:'1px solid #e5e7eb',borderRadius:12,overflow:'hidden'}},setlists.map((sl,i)=>{
           const on=sl.id===value;
           return e('div',{key:sl.id,role:'button','aria-pressed':on,'data-set':sl.id,onClick:()=>onPick(sl.id),
@@ -2614,11 +2641,16 @@ function SetPicker({setlists,value,theme,onPick,onBuild,onClose}){
               e('div',{style:{fontSize:12,color:'#6b7280',marginTop:1}},setSummary(sl))),
             on&&e('span',{style:{color:setText(theme),fontWeight:700}},'✓'));
         })),
-      e('button',{type:'button',onClick:onBuild,style:{width:'100%',padding:'10px 0',marginTop:10,borderRadius:10,border:'1px solid #d1d5db',background:'#fff',fontWeight:600,fontSize:14,color:setText(theme)}},'+ Build a new set list'),
+      e('div',{style:{display:'flex',gap:8,marginTop:10}},
+        e('label',{style:{flex:1,display:'flex',alignItems:'center',justifyContent:'center',margin:0,padding:'10px 4px',borderRadius:10,border:'1px solid '+theme.mid,background:theme.pale,fontWeight:600,fontSize:14,color:setText(theme),cursor:'pointer',textAlign:'center'}},
+          busy?'Opening…':'📷 Add a photo',
+          e('input',{type:'file',accept:'image/*','aria-label':'Add a photo',disabled:busy,style:{position:'absolute',width:1,height:1,opacity:0,padding:0,border:0},
+            onChange:ev=>{const file=ev.target.files&&ev.target.files[0];ev.target.value='';if(file)readPhoto(file);}})),
+        e('button',{type:'button',onClick:onBuild,style:{flex:1,padding:'10px 4px',borderRadius:10,border:'1px solid #d1d5db',background:'#fff',fontWeight:600,fontSize:14,color:setText(theme)}},'Build from charts')),
       value&&e('button',{type:'button',onClick:()=>onPick(''),style:{display:'block',margin:'8px auto 0',padding:'8px 12px',border:'none',background:'none',fontSize:13,color:'#6b7280'}},'No set list for this gig')));
 }
 // The set list box on the gig form and the gig pop-up. onOpen, when given, shows the set itself when its name is tapped.
-function SetRow({setlists,value,theme,onPick,onBuild,onOpen,emptyNote}){
+function SetRow({setlists,value,venue,theme,onPick,onBuild,onAddPhoto,onOpen,emptyNote}){
   const [open,setOpen]=useState(false);
   const sl=value?setlists.find(x=>x.id===value):null;
   const change=()=>setOpen(true);
@@ -2630,46 +2662,78 @@ function SetRow({setlists,value,theme,onPick,onBuild,onOpen,emptyNote}){
         e('div',{style:{fontSize:14,fontWeight:600,color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},sl?sl.name:'Add a set list'),
         e('div',{style:{fontSize:12,color:'#4b5563',marginTop:1}},sl?setSummary(sl):value?'The one picked before was deleted':emptyNote)),
       e('button',{type:'button',onClick:ev=>{ev.stopPropagation();change();},style:{border:'none',background:'none',padding:'8px',fontSize:13,fontWeight:600,color:setText(theme),flexShrink:0,cursor:'pointer'}},sl?'Change':'Choose ›')),
-    open&&e(SetPicker,{setlists,value:sl?value:'',theme,onClose:()=>setOpen(false),
+    open&&e(SetPicker,{setlists,value:sl?value:'',venue,theme,onAddPhoto,onClose:()=>setOpen(false),
       onPick:id=>{setOpen(false);onPick(id);},onBuild:()=>{setOpen(false);onBuild(onPick);}}));
 }
-// Tonight's set on Gig Day: the songs, and a button that opens the first chart in Perform mode.
-function TonightSet({gig,setlists,songs,theme,onPick,onBuild,onOpen,onPerform}){
-  const [open,setOpen]=useState(false),[tab,setTab]=useState(0),[all,setAll]=useState(false);
+// Tonight's set on Gig Day: one line, like Stage plot. With two shows in a day each line also says which show it is for.
+function TonightSet({gig,many,setlists,theme,onOpen,onChoose}){
   const sl=gig.setlistId?setlists.find(x=>x.id===gig.setlistId):null;
-  const sets=sl&&sl.type==='charts'?(sl.sets||[]):[];
-  const si=Math.min(tab,Math.max(0,sets.length-1));
-  const list=((sets[si]&&sets[si].songs)||[]).map((id,pos)=>({id,pos,song:songs.find(x=>x.id===id)}));
-  const first=list.find(x=>x.song),shown=all?list:list.slice(0,5);
-  const big={width:'100%',padding:'11px 0',borderRadius:9,fontWeight:650,fontSize:14,cursor:'pointer'};
-  const solid={...big,border:'none',background:theme.mid,color:theme.midText||'#fff'};
-  return e(GigDayCard,{icon:'🎵',title:"Tonight's set",theme,action:sl?'Change ›':undefined,onAction:()=>setOpen(true)},
-    e('div',{'data-tonight':''},
-      !sl?e(React.Fragment,null,
-          e('div',{style:{fontSize:13,color:'#4b5563',marginBottom:9}},gig.setlistId?'The set list picked for this show was deleted.':'No set list picked for this show.'),
-          e('button',{onClick:()=>setOpen(true),style:{...big,border:'1px solid #d1d5db',background:'#fff',color:setText(theme)}},'Pick a set list'))
-      :e(React.Fragment,null,
-          e('div',{style:{display:'flex',alignItems:'baseline',flexWrap:'wrap',columnGap:8,marginBottom:9}},
-            e('span',{style:{fontSize:15,fontWeight:700,overflowWrap:'anywhere'}},sl.name),
-            e('span',{style:{fontSize:12,color:'#6b7280'}},setSummary(sl))),
-          sl.type!=='charts'?e('button',{onClick:()=>onOpen(sl),style:solid},'Open set list')
-          :e(React.Fragment,null,
-              sl.structure!=='flat'&&sets.length>1&&e('div',{style:{display:'flex',gap:6,marginBottom:7,overflowX:'auto'}},sets.map((x,i)=>
-                e('button',{key:i,'aria-pressed':i===si,onClick:()=>{setTab(i);setAll(false);},
-                  style:{flexShrink:0,padding:'7px 13px',borderRadius:99,fontSize:12.5,fontWeight:600,cursor:'pointer',border:'1px solid '+(i===si?theme.mid:'#e5e7eb'),background:i===si?theme.pale:'#fff',color:i===si?setText(theme):'#6b7280'}},
-                  'Set '+(i+1)+' · '+(x.songs||[]).length))),
-              list.length===0&&e('div',{style:{fontSize:13,color:'#4b5563',padding:'4px 0'}},'No songs in this set yet.'),
-              shown.map(x=>e('div',{key:x.pos,onClick:x.song?()=>onPerform(sl,si,x.pos,x.song):undefined,
-                  style:{display:'flex',alignItems:'center',gap:10,fontSize:13.5,minHeight:36,borderBottom:'1px solid #f0f2f2',cursor:x.song?'pointer':'default',opacity:x.song?1:.55}},
-                e('span',{style:{width:18,color:'#6b7280',textAlign:'right',flexShrink:0}},x.pos+1),
-                e('span',{style:{flex:1,minWidth:0,fontWeight:500,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},x.song?x.song.name:'(chart removed from your library)'),
-                x.song&&x.song.key&&e('span',{style:{color:setText(theme),fontWeight:700}},x.song.key))),
-              list.length>5&&e('button',{onClick:()=>setAll(v=>!v),style:{display:'block',width:'100%',padding:'9px 0',border:'none',background:'none',fontSize:12.5,fontWeight:600,color:setText(theme),cursor:'pointer'}},all?'Show fewer':'Show all '+list.length+' songs'),
-              first&&e('button',{onClick:()=>onPerform(sl,si,first.pos,first.song),style:{...solid,marginTop:list.length>5?0:10}},'▶  Start '+(sl.structure!=='flat'&&sets.length>1?'set '+(si+1):'the set')))),
-      open&&e(SetPicker,{setlists,value:sl?gig.setlistId:'',theme,onClose:()=>setOpen(false),
-        onPick:id=>{setOpen(false);setTab(0);setAll(false);onPick(gig,id);},onBuild:()=>{setOpen(false);onBuild(id=>onPick(gig,id));}})));
+  return e('button',{type:'button','data-tonight':'',onClick:()=>sl?onOpen(sl,gig):onChoose(gig),
+      style:{display:'flex',alignItems:'center',gap:7,width:'100%',textAlign:'left',padding:'9px 12px',marginBottom:10,border:'1px solid #e5e7eb',borderRadius:12,background:'#fafbfa',cursor:'pointer',lineHeight:'normal'}},
+    e('span',{style:{fontSize:13}},'🎵'),
+    e('span',{style:{fontSize:11,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.05em',color:'#4b5563',...(many?{minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}:{flexShrink:0})}},many?'Set · '+gig.venue:"Tonight's set"),
+    e('span',{style:{flex:1,minWidth:0,fontSize:13,fontWeight:600,color:sl?'#111827':'#6b7280',textAlign:'right',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},sl?sl.name:gig.setlistId?'Was deleted':'None yet'),
+    e('span',{style:{fontSize:11,fontWeight:600,color:setText(theme),flexShrink:0}},sl?'View ›':'Pick ›'));
 }
-function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked,setlists,theme,onBuildSet}){
+// A photo of a set, filling the screen. Starts with the whole page in view; pinch, double-tap or + makes it bigger.
+function PhotoSetViewer({name,src,failed,onClose,onChange,onPrint,onShare}){
+  const box=useRef(null),ptrs=useRef(new Map()),pinch=useRef(null),keep=useRef(null),lastTap=useRef(0);
+  const [zoom,setZoom]=useState(1),[size,setSize]=useState(null),[fit,setFit]=useState(null);
+  useEffect(()=>{
+    const el=box.current;if(!el)return;
+    const measure=()=>setFit({w:el.clientWidth,h:el.clientHeight});
+    measure();
+    window.addEventListener('resize',measure);
+    return()=>window.removeEventListener('resize',measure);
+  },[]);
+  const width=size&&fit?Math.min(fit.w,fit.h*size.w/size.h)*zoom:0;
+  // Zooming keeps the spot under the fingers (or the middle of the screen) where it is.
+  const zoomTo=(z,x,y)=>{
+    const el=box.current,next=Math.min(5,Math.max(1,Math.round(z*100)/100));
+    const px=x==null?el.clientWidth/2:x,py=y==null?el.clientHeight/2:y;
+    keep.current={px,py,fx:(el.scrollLeft+px)/el.scrollWidth,fy:(el.scrollTop+py)/el.scrollHeight};
+    setZoom(next);
+  };
+  React.useLayoutEffect(()=>{
+    const k=keep.current,el=box.current;if(!k||!el)return;
+    el.scrollLeft=k.fx*el.scrollWidth-k.px;el.scrollTop=k.fy*el.scrollHeight-k.py;keep.current=null;
+  },[zoom]);
+  const at=ev=>{const r=box.current.getBoundingClientRect();return{x:ev.clientX-r.left,y:ev.clientY-r.top};};
+  const lift=ev=>{ptrs.current.delete(ev.pointerId);if(ptrs.current.size<2)pinch.current=pinch.current&&ptrs.current.size?pinch.current:null;};
+  const btn={background:'#1D1B17',color:'#F1EDE3',border:'1px solid #3b362d',borderRadius:8,minHeight:40,padding:'0 13px',fontSize:13,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'};
+  return e('div',{'data-photoset':'',role:'dialog','aria-label':name,style:{position:'fixed',inset:0,zIndex:150,background:'#141311',color:'#F1EDE3',display:'flex',flexDirection:'column'}},
+    e('div',{className:'no-print',style:{display:'flex',alignItems:'center',gap:8,padding:'calc(env(safe-area-inset-top,0px) + 8px) 12px 8px'}},
+      e('button',{onClick:onClose,style:{...btn,background:'#FFB020',color:'#141311',border:'none'}},'Close'),
+      e('div',{style:{flex:1,minWidth:0,fontSize:14,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},name),
+      onChange&&e('button',{onClick:onChange,style:btn},'Change')),
+    e('div',{ref:box,className:'no-print',
+        onPointerDown:ev=>{const m=ptrs.current;m.set(ev.pointerId,at(ev));if(m.size===2){const[a,b]=[...m.values()];pinch.current={d:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom};}},
+        onPointerMove:ev=>{
+          const m=ptrs.current;if(!m.has(ev.pointerId))return;
+          m.set(ev.pointerId,at(ev));
+          if(m.size===2&&pinch.current){const[a,b]=[...m.values()];zoomTo(pinch.current.zoom*Math.hypot(a.x-b.x,a.y-b.y)/pinch.current.d,(a.x+b.x)/2,(a.y+b.y)/2);}
+        },
+        onPointerUp:lift,onPointerCancel:lift,
+        onClick:ev=>{
+          if(pinch.current){pinch.current=null;return;}
+          const now=Date.now();
+          if(now-lastTap.current<320){lastTap.current=0;const p=at(ev);zoomTo(zoom>1?1:2.2,p.x,p.y);}
+          else lastTap.current=now;
+        },
+        style:{flex:'1 1 auto',minHeight:0,overflow:'auto',display:'flex',touchAction:'pan-x pan-y',WebkitOverflowScrolling:'touch',userSelect:'none',WebkitUserSelect:'none'}},
+      src?e('img',{src,alt:name,draggable:false,onLoad:ev=>setSize({w:ev.target.naturalWidth||1,h:ev.target.naturalHeight||1}),
+          style:{display:'block',margin:'auto',flexShrink:0,maxWidth:'none',width:width||'100%',visibility:width?'visible':'hidden'}})
+        :e('div',{style:{margin:'auto',fontSize:14,color:'#B8AF9C',padding:20,textAlign:'center'}},failed?"Couldn't load this photo. Check your connection and try again.":'Loading…')),
+    e('div',{className:'no-print',style:{display:'flex',gap:8,padding:'8px 12px calc(env(safe-area-inset-bottom,0px) + 8px)'}},
+      e('button',{onClick:()=>zoomTo(zoom/1.4),disabled:zoom<=1,'aria-label':'Smaller',style:{...btn,minWidth:48,fontSize:18,opacity:zoom<=1?.45:1}},'−'),
+      e('button',{onClick:()=>zoomTo(zoom*1.4),disabled:zoom>=5,'aria-label':'Bigger',style:{...btn,minWidth:48,fontSize:18,opacity:zoom>=5?.45:1}},'+'),
+      e('span',{style:{flex:1}}),
+      e('button',{onClick:onPrint,style:btn},'Print'),
+      e('button',{onClick:onShare,style:btn},'Share')),
+    // What prints: the picture alone, on white.
+    src&&e('div',{className:'schedule-print-area print-only',style:{display:'none'}},e('img',{src,alt:'',style:{maxWidth:'100%'}})));
+}
+function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked,setlists,theme,onBuildSet,onAddSetPhoto}){
   // A new gig starts with the time and length of the last one added here.
   const [usual]=useState(()=>loadUsualTime());
   const blank={date:prefillDate||'',venue:'',location:'',type:'bar',status:'confirmed',time:!gig?.id&&usual?formatSetTime(usual.start,usual.length):'',selfPA:false,notes:''};
@@ -2771,7 +2835,7 @@ function Modal({gig,prefillDate,onSave,onDelete,onClose,calendarLocked,setlists,
         )
       ),
       e('label',null,'Set list'),
-      e(SetRow,{setlists,value:form.setlistId,theme,emptyNote:'Optional. You can add it later.',onPick:id=>set('setlistId',id),onBuild:onBuildSet}),
+      e(SetRow,{setlists,value:form.setlistId,theme,emptyNote:'Optional. You can add it later.',onPick:id=>set('setlistId',id),venue:form.venue,onBuild:onBuildSet,onAddPhoto:onAddSetPhoto}),
       e('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:16,paddingTop:14,borderTop:'1px solid #e5e7eb'}},
         e('div',null,
           e('div',{style:{fontSize:14,color:'#111827'}},'🔊 We\'re bringing the PA'),
@@ -4093,7 +4157,6 @@ function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds
             )
           )
         ),
-        e(TonightSet,{gig,theme,...setProps}),
         gig.location&&e(GigDayCard,{icon:'📍',title:'Getting there',theme},
           e('div',{style:{fontSize:13,marginBottom:9}},gig.location),
           e('div',{style:{display:'flex',gap:7}},
@@ -4121,6 +4184,7 @@ function GigDayScreen({offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds
           e('div',{style:{fontSize:12.5,lineHeight:1.5,color:'#374151',background:'#FFFBEB',border:'1px solid #FDE68A',borderRadius:9,padding:'9px 11px',whiteSpace:'pre-wrap'}},gig.notes)
         )
       )),
+      todaysGigs.map(gig=>e(TonightSet,{key:'set'+gig.id,gig,many:todaysGigs.length>1,theme,...setProps})),
       stagePlotSet&&e(GigDayCard,{icon:'🎛️',title:'Stage plot',theme,action:'View ›',onAction:openStagePlot}),
       e(GigDayCard,{icon:'✅',title:'What to bring',theme,action:members.length>1?'Choose lists ›':undefined,onAction:()=>setPickOpen(true)},
         allItems===0
@@ -5025,8 +5089,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   // released automatically by the browser when the tab goes to the
   // background (phone locked, app switched), so it has to be re-requested
   // on return rather than assumed to still be held.
+  const screenStaysOn=!!viewingSong||!!(viewingSetlist&&viewingSetlist.type==='image');   // a chart, or a photo of the set
   useEffect(()=>{
-    if(!viewingSong||!('wakeLock' in navigator))return;
+    if(!screenStaysOn||!('wakeLock' in navigator))return;
     let active=true;
     const acquire=()=>{
       navigator.wakeLock.request('screen').then(lock=>{
@@ -5042,7 +5107,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       document.removeEventListener('visibilitychange',onVisible);
       if(songWakeLockRef.current){songWakeLockRef.current.release().catch(()=>{});songWakeLockRef.current=null;}
     };
-  },[!!viewingSong]);
+  },[screenStaysOn]);
   useEffect(()=>{
     if(!autoScrollOn)return;
     const el=songViewerScrollRef.current;
@@ -5093,6 +5158,8 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const [editingItemId,setEditingItemId]=useState(null);
   const [editItemValue,setEditItemValue]=useState('');
   const [gigPopup,setGigPopup]=useState(null);
+  const [setOfGig,setSetOfGig]=useState(null);     // id of the gig whose set is open
+  const [pickSetFor,setPickSetFor]=useState(null); // id of the gig a set is being picked for
   const [dayPopup,setDayPopup]=useState(null);
   const [dayChoice,setDayChoice]=useState(null);
   const [unavailable,setUnavailable]=useState([]);
@@ -6712,7 +6779,19 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     setChartBuilder({mode:'edit',id:sl.id,name:sl.name,structure:sl.structure,sets:sl.sets});
   };
   const buildSetFor=onSaved=>setChartBuilder({mode:'new',name:'',structure:'sets',sets:[],onSaved});
-  const openSet=sl=>{if(sl.type==='charts'){setViewingChartSetlist(sl);setChartSetlistTab(0);}else setViewingSetlist(sl);};
+  // A photo of a set, added from a gig. Gives back the new set's id, or null if it could not be saved.
+  const addPhotoSet=async(name,photo)=>{
+    const id='sl'+Date.now();
+    let fileRef;
+    try{fileRef=await uploadChartFile(photo.blob,{mine:false});}
+    catch(err){alert('Could not save the photo — check your connection and try again.');return null;}
+    bc('setlists').doc(id).set({name,type:'image',...fileRef,fileName:photo.fileName||null,updatedAt:todayStr}).catch(reportWriteError('save this photo'));
+    return id;
+  };
+  // gig: the gig the set was opened from, which is what "Change" in the set's own view changes.
+  const closeSet=()=>{setViewingChartSetlist(null);setViewingSetlist(null);setSetOfGig(null);};
+  const changeSet=()=>{const id=setOfGig;closeSet();setPickSetFor(id);};
+  const openSet=(sl,gig)=>{setSetOfGig(gig?gig.id:null);if(sl.type==='charts'){setViewingChartSetlist(sl);setChartSetlistTab(0);}else setViewingSetlist(sl);};
   const saveChartsSetlist=(name,cleanedSets)=>{
     const isEdit=chartBuilder&&chartBuilder.mode==='edit';
     const now=new Date();
@@ -6918,7 +6997,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     const ctx=performCtx;
     performShiftRef.current={};
     setViewingSong(null);setPerformCtx(null);setPerformEnded(false);
-    if(ctx&&!ctx.fromGigDay){const sl=setlists.find(x=>x.id===ctx.setlistId);if(sl){setViewingChartSetlist(sl);setChartSetlistTab(ctx.si);}}
+    if(ctx){const sl=setlists.find(x=>x.id===ctx.setlistId);if(sl){setViewingChartSetlist(sl);setChartSetlistTab(ctx.si);}}
   };
   const performBpm=(()=>{
     if(!liveViewingSong)return 0;
@@ -6935,11 +7014,18 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
   const travelModalsProps={mapsApp:settings.mapsApp,startFix,onPreferMaps:app=>setSettings(s=>({...s,mapsApp:app})),askTrack,setAskTrack,goHome,openMapsChooser,startTracking,askHomeAddress,setAskHomeAddress,homeAddressDraft,setHomeAddressDraft,saveHomeAddressAndGo,mapsChoice,setMapsChoice,theme,trackingMiles,stopTracking,gpsStandaloneHelp,dismissGpsStandaloneHelp};
 
   // Opening, building and performing sets works the same from the main page and from Gig Day, so both screens include this.
+  const pickGig=pickSetFor!=null?shownGigs.find(g=>g.id===pickSetFor):null;
+  const photoSet=viewingSetlist&&viewingSetlist.type==='image';
   const setViewers=e(React.Fragment,null,
-    viewingSetlist&&e('div',{onClick:()=>setViewingSetlist(null),className:'overlay'},
+    pickGig&&e(SetPicker,{setlists,value:setlists.some(x=>x.id===pickGig.setlistId)?pickGig.setlistId:'',venue:pickGig.venue,theme,onAddPhoto:addPhotoSet,onClose:()=>setPickSetFor(null),
+      onPick:id=>{setPickSetFor(null);setGigSetlist(pickGig,id);},onBuild:()=>{setPickSetFor(null);buildSetFor(id=>setGigSetlist(pickGig,id));}}),
+    photoSet&&e(PhotoSetViewer,{key:viewingSetlist.id,name:viewingSetlist.name,src:setlistFile.src,failed:setlistFile.failed,onClose:closeSet,onChange:setOfGig!=null?changeSet:null,
+      onPrint:()=>tryPrint(setSetlistPrintStandaloneHelp),onShare:()=>shareSetlist(viewingSetlist)}),
+    viewingSetlist&&!photoSet&&e('div',{onClick:closeSet,className:'overlay'},
       e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
         e('div',{className:'no-print',style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
-          e('button',{onClick:()=>setViewingSetlist(null),style:{flex:1,padding:'9px 0'}},'Close'),
+          e('button',{onClick:closeSet,style:{flex:1,padding:'9px 0'}},'Close'),
+          setOfGig!=null&&e('button',{onClick:changeSet,style:{flex:1,padding:'9px 0'}},'Change'),
           e('button',{onClick:async()=>{
               if(viewingSetlist.type==='text'){
                 const handled=await tryShareSetlistImage({name:viewingSetlist.name,content:viewingSetlist.content,theme});
@@ -6954,7 +7040,6 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           viewingSetlist.type==='text'&&e('div',{style:{fontSize:14,color:'#111827',whiteSpace:'pre-wrap',lineHeight:1.6}},viewingSetlist.content),
           needsFile(viewingSetlist)&&!setlistFile.src&&setlistFile.text==null&&e('div',{style:{textAlign:'center',padding:'1.5rem 0',fontSize:13,color:'#6b7280'}},
             setlistFile.failed?"Couldn't load this file. Check your connection and try again.":'Loading…'),
-          viewingSetlist.type==='image'&&setlistFile.src&&e('img',{src:setlistFile.src,style:{maxWidth:'100%',borderRadius:8}}),
           viewingSetlist.type==='html'&&setlistFile.text!=null&&e('iframe',{srcDoc:setlistFile.text,style:{width:'100%',height:400,border:'1px solid #e5e7eb',borderRadius:8}}),
           viewingSetlist.type==='file'&&setlistFile.src&&e('div',{style:{textAlign:'center',padding:'1.5rem 0'}},
             e('div',{style:{fontSize:13,color:'#6b7280',marginBottom:12}},'This file type can\'t be previewed here.'),
@@ -6974,10 +7059,11 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     // same viewer as tapping it from the Songs tab would, so transpose,
     // auto-scroll and printing all just work without anything new to build
     // for them here.
-    liveViewingChartSetlist&&e('div',{onClick:()=>setViewingChartSetlist(null),className:'overlay'},
+    liveViewingChartSetlist&&e('div',{onClick:closeSet,className:'overlay'},
       e('div',{onClick:ev=>ev.stopPropagation(),className:'modal',style:{maxWidth:420,maxHeight:'85vh',overflowY:'auto',padding:0}},
         e('div',{style:{display:'flex',gap:8,padding:'14px 20px',borderBottom:'1px solid #e5e7eb'}},
-          e('button',{onClick:()=>setViewingChartSetlist(null),style:{flex:1,padding:'9px 0'}},'Close')
+          e('button',{onClick:closeSet,style:{flex:1,padding:'9px 0'}},'Close'),
+          setOfGig!=null&&e('button',{onClick:changeSet,style:{flex:1,padding:'9px 0'}},'Change')
         ),
         e('div',{style:{padding:'20px'}},
           e('div',{style:{fontSize:16,fontWeight:600,marginBottom:4}},liveViewingChartSetlist.name),
@@ -7184,8 +7270,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
     offline,todaysGigs,theme,settings,unpaidGigIds,paidGigIds,onToggleUnpaid:toggleUnpaidGig,mileageLog,
     openMapsChooser,travelModalsProps,members,onToggleItem:toggleItem,gigDayLists,onSetGigDayLists:chooseGigDayLists,
     nextGigAfterToday:gigAfterToday,
-    setProps:{setlists,songs,onPick:setGigSetlist,onBuild:buildSetFor,onOpen:openSet,
-      onPerform:(sl,si,pos,sg)=>{setPerformCtx({setlistId:sl.id,si,pos,fromGigDay:true});setPerformEnded(false);setViewingSong(sg);}},
+    setProps:{setlists,onOpen:openSet,onChoose:g=>setPickSetFor(g.id)},
     onClose:()=>setGigDayOpen(false)
   }),setViewers);
 
@@ -7739,7 +7824,7 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
       )
     ),
     setViewers,
-    modal&&e(Modal,{gig:modal.mode==='edit'?modal.gig:null,prefillDate:modal.prefillDate,onSave:saveGig,onDelete:deleteGig,onClose:closeModal,setlists,theme,onBuildSet:buildSetFor,
+    modal&&e(Modal,{gig:modal.mode==='edit'?modal.gig:null,prefillDate:modal.prefillDate,onSave:saveGig,onDelete:deleteGig,onClose:closeModal,setlists,theme,onBuildSet:buildSetFor,onAddSetPhoto:addPhotoSet,
       calendarLocked:!googleAccessToken&&modal.mode==='edit'&&!!modal.gig?.fromCalendar}),
 
     dayChoice&&e('div',{onClick:()=>setDayChoice(null),className:'overlay'},
@@ -7827,9 +7912,9 @@ function App({band,myRole,onSwitchBand,onLeavingBand,onLeftBand}){
           e(GigWeatherRow,{key:gigPopup.id,gig:gigPopup,compact:true})
         ),
         e('div',{style:{marginBottom:14}},
-          e(SetRow,{setlists,value:gigPopup.setlistId,theme,emptyNote:'None picked yet',onBuild:buildSetFor,
+          e(SetRow,{setlists,value:gigPopup.setlistId,theme,emptyNote:'None picked yet',venue:gigPopup.venue,onBuild:buildSetFor,onAddPhoto:addPhotoSet,
             onPick:id=>{setGigSetlist(gigPopup,id);setGigPopup(p=>p&&({...p,setlistId:id}));},
-            onOpen:sl=>{setGigPopup(null);openSet(sl);}})),
+            onOpen:sl=>{setGigPopup(null);openSet(sl,gigPopup);}})),
         (gigPopup.status!=='confirmed'||gigPopup.notes)&&e('div',{style:{display:'flex',flexDirection:'column',gap:8,marginBottom:16}},
           // Row itself is hidden when confirmed, not just the badge inside
           // it — a "Status" label with nothing next to it would look broken.

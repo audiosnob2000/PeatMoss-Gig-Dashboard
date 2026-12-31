@@ -1311,14 +1311,33 @@ test('a set list picked for a gig reaches the whole band and starts from Gig Day
   await db.doc(`bands/${id}/gigs/g1`).set({ venue: 'Tonight Pub', date: inDays(0), time: '7 PM', location: 'Town', type: 'bar', status: 'confirmed', notes: 'keep me' });
   await mia.page.reload();
   const card = p => p.page.locator('[data-tonight]');
-  await card(mia).getByRole('button', { name: 'Pick a set list' }).click();
+  await card(mia).click();
   await mia.page.locator('[data-set="s1"]').click();
   const g = await poll(async () => { const d = (await db.doc(`bands/${id}/gigs/g1`).get()).data(); return d.setlistId ? d : null; });
   assert.equal(g.setlistId, 's1'); assert.equal(g.notes, 'keep me');
   await olive.page.reload();
   await card(olive).getByText('Friday Bar Set').waitFor();
-  await card(olive).getByRole('button', { name: /Start the set/ }).click();
+  await card(olive).click();
+  await olive.page.locator('.modal').getByText('Low Tide').click();
   await olive.page.getByText('words of low tide').waitFor();
+  noProblems();
+});
+
+test('chart files: a photo of a set list added from Gig Day goes to file storage and opens full screen for a bandmate', async () => {
+  const { olive, mia, id } = await twoPeople();
+  await db.doc(`bands/${id}/gigs/g1`).set({ venue: 'Tonight Pub', date: inDays(0), time: '7 PM', location: 'Town', type: 'bar', status: 'confirmed', notes: '' });
+  await mia.page.reload();
+  await mia.page.locator('[data-tonight]').click();
+  await mia.page.locator('input[type=file][aria-label="Add a photo"]').setInputFiles({ name: 'set.png', mimeType: 'image/png', buffer: PNG });
+  await mia.page.getByRole('button', { name: 'Add to gig' }).click();
+  const g = await poll(async () => { const d = (await db.doc(`bands/${id}/gigs/g1`).get()).data(); return d.setlistId ? d : null; });
+  const sl = await poll(async () => (await db.doc(`bands/${id}/setlists/${g.setlistId}`).get()).data() || null);
+  assert.equal(sl.name, 'Tonight Pub set'); assert.equal(sl.type, 'image');
+  assert.ok(!sl.content && sl.fileId, JSON.stringify(sl));
+  await olive.page.reload();
+  await olive.page.locator('[data-tonight]').getByText('Tonight Pub set').click();
+  await olive.page.locator('[data-photoset] img').first().waitFor();
+  assert.ok(await poll(() => olive.page.locator('[data-photoset] img').first().evaluate(n => n.naturalWidth > 0)));
   noProblems();
 });
 
