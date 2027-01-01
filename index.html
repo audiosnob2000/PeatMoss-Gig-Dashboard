@@ -1132,6 +1132,28 @@ function timeAgo(iso){
 function formatChangeDate(dateStr){
   return new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
 }
+// The band's "new in the app" note. For a new one, change the id and the lines;
+// each phone shows it until someone taps × on it.
+const WHATS_NEW={id:'2027-01-01',items:[
+  'Add a set list to a gig, even a photo of one. It shows on Gig Day',
+  'Mark any bandmate unavailable. It goes on the band\'s Google Calendar too',
+  'Deleted something by mistake? Get it back within 30 days in Settings',
+  'Fresh look for the calendar page, with the next gig as a ticket',
+  'Pick Apple or Google Maps once and the app remembers'
+]};
+function WhatsNewBanner(){
+  const [seen,setSeen]=useState(()=>{try{return localStorage.getItem('pmtf_whats_new_seen');}catch{return null;}});
+  if(seen===WHATS_NEW.id)return null;
+  const dismiss=()=>{try{localStorage.setItem('pmtf_whats_new_seen',WHATS_NEW.id);}catch{}setSeen(WHATS_NEW.id);};
+  return e('div',{style:{marginBottom:'0.6rem',background:'#EFF6FF',border:'1px solid #93C5FD',borderRadius:10,padding:'9px 11px',color:'#1E3A8A',fontSize:12}},
+    e('div',{style:{display:'flex',alignItems:'center',gap:9}},
+      e('span',{style:{flex:1,fontWeight:600,fontSize:12.5}},'New in the app'),
+      e('button',{onClick:dismiss,title:'Dismiss','aria-label':'Dismiss',style:{border:'none',background:'none',cursor:'pointer',fontSize:16,color:'#2563EB',padding:'4px 8px'}},'×')
+    ),
+    e('ul',{style:{margin:'4px 0 0',paddingLeft:18,lineHeight:1.6}},WHATS_NEW.items.map(t=>e('li',{key:t},t)))
+  );
+}
+
 function WhatsChangedBanner({summary,expanded,onToggle,onDismiss,onOpenGig}){
   if(!summary)return null;
   const{added,timeChanged,notesChanged}=summary;
@@ -6708,6 +6730,7 @@ function App(){
       )
     )),
     e('div',{style:{padding:'0 1rem'}},
+      e(WhatsNewBanner),
       e(WhatsChangedBanner,{
         summary:changeSummary,expanded:changeExpanded,
         onToggle:()=>setChangeExpanded(x=>!x),onDismiss:dismissChangeSummary,onOpenGig:openGigPopup
